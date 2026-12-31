@@ -108,10 +108,10 @@ export const hzbWGSL = /* wgsl */`
 
 /** Per-frame uniforms, sky, fog and shadow lookups shared by every scene shader. */
 export const frameWGSL = /* wgsl */`
-struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, res: vec4f, misc: vec4f, casc: array<vec4f,4>, lr: vec4f, lu: vec4f, rider: vec4f, mb: vec4f, fx: vec4f }
+struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, res: vec4f, misc: vec4f, casc: array<vec4f,4>, lr: vec4f, lu: vec4f, rider: vec4f, mb: vec4f, fx: vec4f, tk: vec4f }
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(0) @binding(1) var hT: texture_2d<f32>; @group(0) @binding(2) var nT: texture_2d<f32>; @group(0) @binding(3) var mT: texture_2d<f32>; @group(0) @binding(4) var noiseT: texture_2d<f32>;
-@group(0) @binding(5) var smp: sampler; @group(0) @binding(6) var smpC: sampler_comparison; @group(0) @binding(7) var shT: texture_depth_2d_array; @group(0) @binding(8) var shW: texture_depth_2d;
+@group(0) @binding(5) var smp: sampler; @group(0) @binding(6) var smpC: sampler_comparison; @group(0) @binding(7) var shT: texture_depth_2d_array; @group(0) @binding(8) var shW: texture_depth_2d; @group(0) @binding(9) var trackT: texture_2d<f32>; @group(0) @binding(10) var clampT: sampler;
 const SUNC=vec3f(2.25,1.50,1.13); const SKYC=vec3f(.080,.108,.228); const BOUNCE=vec3f(.10,.085,.10);
 const NEEDLE=vec3f(.021,.025,.020); const SNOW=vec3f(.86,.85,.86);
 // Switching on the Christmas lights eases the scene to dusk (fx.y, 0 to 1), so the bulbs carry it.
@@ -141,4 +141,29 @@ fn bulbColor(seed: f32, k: u32) -> vec3f {
 // Four circuits per string blink in turn, well below one flash per second.
 fn blink(seed: f32, k: u32) -> f32 { let w=sin(6.2831853*(F.misc.x*(.35+.4*fract(seed*37.))+f32(k%4u)*.25+seed*19.)); return .10+.90*smoothstep(-.35,.45,w); }
 struct FOut { @location(0) c: vec4f }
+`;
+
+/** The board's track near the rider: r = depth pressed in, g = height of the snow pushed up beside it, in metres. */
+export const TRACK = { size: 2048, half: 25.6 };
+export const trackWGSL = /* wgsl */`
+@group(0) @binding(0) var<uniform> C: vec4f;
+struct VO { @builtin(position) pos: vec4f, @location(0) x: f32, @location(1) s: vec4f, @location(2) side: f32 }
+// a, b: slice centre and unit right vector. m: half widths at a and b, depth, berm.
+@vertex fn vs(@builtin(vertex_index) i: u32,@location(0) a: vec4f,@location(1) b: vec4f,@location(2) m: vec4f,@location(3) side: f32) -> VO {
+  let u=f32(i&1u)*2.-1.; let t=f32(i>>1u); let w=mix(m.x,m.y,t); let x=u*(w+.45);
+  let p=mix(a.xy,b.xy,t*1.04-.02)+normalize(mix(a.zw,b.zw,t))*x; let q=(p-C.xy)/C.z;
+  return VO(vec4f(q.x,-q.y,0.,1.),x,vec4f(w,m.zw,0.),side); }
+@fragment fn fs(i: VO) -> @location(0) vec4f {
+  let w=i.s.x; let k=i.x/w; let out=abs(i.x)-w;
+  // The working edge cuts deepest; the far edge barely touches
+  let tilt=mix(1.,.35+.65*saturate(.5-.5*k*sign(i.side)),abs(i.side));
+  let depth=i.s.y*tilt*(1.-smoothstep(-.035,.03,out));
+  let s=mix(1.,.25+1.1*saturate(.5+.5*sign(i.x)*sign(i.side)),abs(i.side));
+  let d=(out-.07)/select(.13,.055,out<.07); return vec4f(depth,i.s.z*s*exp(-d*d),0.,1.); }
+`;
+/** Reads that track for the terrain and the distant ribbon. */
+export const trackReadWGSL = /* wgsl */`
+fn trackIn(p: vec2f) -> f32 { let q=abs(p-F.tk.xy)/F.tk.z; return F.tk.w*(1.-smoothstep(.86,.98,max(q.x,q.y))); }
+fn trackAt(p: vec2f) -> vec2f { return textureSampleLevel(trackT,clampT,(p-F.tk.xy)/F.tk.z*.5+.5,0.).xy; }
+fn trackH(p: vec2f) -> f32 { let t=trackAt(p); let clod=textureSampleLevel(noiseT,smp,p*1.7,0.).w*.7+textureSampleLevel(noiseT,smp,p*5.3,0.).z*.6; return t.y*clod*(1.-smoothstep(0.,.02,t.x))-t.x; }
 `;

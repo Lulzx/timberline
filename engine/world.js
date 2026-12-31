@@ -64,7 +64,7 @@ export class World {
     p.setPipeline(pp); p.setBindGroup(0, gpu.group(pL, [w.heightTex.createView(), w.maskTex.createView(), w.tiles, w.trees, pisteTex.createView()])); p.dispatchWorkgroups(Math.ceil(TILES * TILES / 64)); p.end();
     e.copyBufferToBuffer(w.tiles, 0, tr, 0, tr.size); queue.submit([e.finish()]);
     pisteTex.destroy();
-    await tr.mapAsync(1); const td = new Uint32Array(tr.getMappedRange()); w.treeCount = 0; for (let i = 2; i < td.length; i += 4) w.treeCount += td[i]; tr.destroy();
+    await tr.mapAsync(1); const td = new Uint32Array(tr.getMappedRange()); w.treeCount = 0; w.tileTrees = new Uint16Array(td.length >> 2); for (let i = 2; i < td.length; i += 4) w.treeCount += w.tileTrees[i >> 2] = td[i]; tr.destroy();
     return w;
   }
   height(x, z) {

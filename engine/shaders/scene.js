@@ -1,4 +1,4 @@
-import { viewWGSL, frameWGSL } from './common.js';
+import { viewWGSL, frameWGSL, trackReadWGSL } from './common.js';
 export const treeVS = /* wgsl */`
 @group(1) @binding(0) var<uniform> V: View; @group(1) @binding(1) var<storage,read> trees: array<vec2u>; @group(1) @binding(2) var<storage,read> clumps: array<Clump>; @group(1) @binding(3) var<storage,read> list: array<u32>; @group(1) @binding(4) var<storage,read> cnt: array<u32,16>; @group(1) @binding(5) var<storage,read> bounds: array<vec4f>;
 struct Clump { pos: vec3f, len: f32, dir: vec3f, k: u32 }
@@ -96,7 +96,7 @@ struct BO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) @
 @fragment fn fBulb(i: BO) -> FOut { let r=dot(i.q,i.q); if(r>=1.){discard;} let h=1.-r; let g=exp(-r*i.core.x*i.core.x);
   return FOut(vec4f((i.c+vec3f(.12)*g*dot(i.c,vec3f(.4)))*(g*7.*i.core.y+h*h*h*.28),0.)); }
 `;
-export const terrainWGSL = viewWGSL + frameWGSL + /* wgsl */`
+export const terrainWGSL = viewWGSL + frameWGSL + trackReadWGSL + /* wgsl */`
 override PATCH: f32 = 48.;
 // Grid vertices always land on height texels, including the clamped border.
 fn gridHeight(p: vec2f) -> f32 {
@@ -123,12 +123,22 @@ struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f }
   let near=1.-smoothstep(60.,240.,d); let rn=a.z*.5+b.z*.3+e.z*.45-.62;
   var rock=smoothstep(.40,.62,m.x+rn*.75*smoothstep(.02,.35,m.x));
   g+=(a.xy-.5)*mix(.10,.9,rock)+(b.xy-.5)*mix(.085,.7,rock)*(1.-smoothstep(300.,1400.,d))+(c.xy-.5)*.16*near;
+  // Board track: real depth, so the view slides across the groove and the low sun shades its walls
+  var press=0.; var sunk=0.; let tw=trackIn(p)*(1.-smoothstep(30.,55.,d));
+  if(tw>0.){
+    let v=(i.w-F.eye.xyz)/d; let slide=v.xz/max(-v.y,.16); var q=p; for(var k=0;k<4;k++){ q=p-slide*trackH(q); }
+    let e=.03+d*.0009; let h=trackH(q); let grad=vec2f(trackH(q+vec2f(e,0.))-trackH(q-vec2f(e,0.)),trackH(q+vec2f(0.,e))-trackH(q-vec2f(0.,e)))/(2.*e);
+    if(any(grad!=vec2f(0.))||h!=0.){
+      g=mix(g,g*(1.-.6*smoothstep(0.,.02,-h))+clamp(grad,vec2f(-1.6),vec2f(1.6)),tw); press=tw*smoothstep(0.,.14,-h);
+      let along=normalize(SUN.xz); let rise=SUN.y/length(SUN.xz); var top=0.; for(var k=1;k<=6;k++){ let s=f32(k*k)*.022; top=max(top,trackH(q+along*s)-h-s*rise); } sunk=tw*smoothstep(0.,.035,top);
+    }
+  }
   let n=normalize(vec3f(-g.x,1.,-g.y));
   let rc=mix(vec3f(.036,.043,.060),vec3f(.105,.112,.135),saturate(a.z*.8+b.w*.4))*(.7+.6*e.z); let ice=smoothstep(.60,.80,e.z*.6+a.w*.5)*smoothstep(1.1,1.7,length(g)); var alb=mix(SNOW*(.93+.1*b.z),mix(rc,vec3f(.17,.25,.34),ice*.55),rock);
-  var sh=textureSampleBias(mT,smp,uv,1.6).w; if(sh>.01){ sh*=shadowSoft(i.w+n*.1,i.pos.xy); }
+  var sh=textureSampleBias(mT,smp,uv,1.6).w; if(sh>.01){ sh*=shadowSoft(i.w+n*.1,i.pos.xy); } sh*=1.-.85*sunk;
   // Rider's contact shadow: closest approach of the sun ray to a capsule
   { let q=F.rider.xyz-i.w; let t=dot(q,SUN); if(t>-.5&&t<14.&&F.rider.w>0.){ let v=q-SUN*t; sh*=smoothstep(.12,.55,length(v*vec3f(1.,.55,1.))); } }
-  let nl0=max(dot(n,SUN),0.); let nl=1.2*nl0/(1.+.8*nl0); let canopy=m.y*.55; var col=alb*(sunC()*nl*sh+skyC()*(.8+.2*n.y)*clamp(1.+1.5*dot(n.xz,normalize(SUN.xz)),.68,1.8)*(1.-canopy)+bounceC()*.25*(1.-canopy));
+  let nl0=max(dot(n,SUN),0.); let nl=1.2*nl0/(1.+.8*nl0); alb*=1.-.2*press; let canopy=m.y*.55; var col=alb*(sunC()*nl*sh+skyC()*(.8+.2*n.y)*clamp(1.+1.5*dot(n.xz,normalize(SUN.xz)),.68,1.8)*(1.-canopy)+bounceC()*.25*(1.-canopy));
   // Lit trees warm the snow around them, following the baked canopy density
   if(F.fx.x>0.){ col+=alb*vec3f(1.,.50,.26)*m.y*.07*lightsOn(i.w); }
   // Snow glints
@@ -138,19 +148,19 @@ struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f }
 @vertex fn vsky(@builtin(vertex_index) i: u32) -> SO { let q=vec2f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.); return SO(vec4f(q,0.,1.),q); }
 @fragment fn fsky(i: SO) -> FOut { let d=normalize(F.fwd.xyz+F.right.xyz*i.q.x+F.up.xyz*i.q.y); var c=skyColor(d); let u=d.xz/(d.y+.16)*.022; let n=textureSample(noiseT,smp,u).z*.6+textureSample(noiseT,smp,u*2.7+.3).z*.4; c=mix(c,c*1.10+vec3f(.045,.02,.035),smoothstep(.52,.80,n)*smoothstep(.06,.4,d.y)); return FOut(vec4f(c,1.)); }
 `;
-export const actorWGSL = viewWGSL + frameWGSL + /* wgsl */`
+export const actorWGSL = viewWGSL + frameWGSL + trackReadWGSL + /* wgsl */`
 struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec4f }
 @vertex fn vAct(@location(0) p: vec3f,@location(1) n: vec3f,@location(2) c: vec4f) -> VO { return VO(F.vp*vec4f(p,1.),p,n,c); }
 @fragment fn fAct(i: VO) -> FOut { let n=normalize(i.n); let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(i.c.rgb*(sunC()*max(dot(n,SUN),0.)*sh+skyC()*(.8+.3*n.y)),0.)); }
 @fragment fn fProp(i: VO) -> FOut { var n=normalize(i.n); if(dot(n,F.eye.xyz-i.w)<0.){n=-n;} let nz=textureSample(noiseT,smp,i.w.xz*.21+i.w.y*.13); if(i.c.a>1.5){ return FOut(vec4f(fogged(i.c.rgb*2.6,i.w),1.)); }
   var alb=i.c.rgb*(.75+.5*nz.w); if(i.c.a>.5){ alb=mix(alb,SNOW,smoothstep(.30,.55,n.y+(nz.z-.5)*.5)); }
   let sh=terrainSun(i.w.xz)*shadow1(i.w+n*.12,.25); return FOut(vec4f(fogged(alb*(sunC()*max(dot(n,SUN),0.)*sh+skyC()*(.75+.35*n.y)+bounceC()*(.6-.4*n.y)),i.w),1.)); }
-@fragment fn fTrail(i: VO) -> FOut { let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(SNOW*(sunC()*.16*sh+skyC()*.72)*(.86+.3*i.c.r*i.c.r),i.c.a*(1.-smoothstep(.75,1.,abs(i.c.r)))*(1.-smoothstep(90.,320.,distance(i.w,F.eye.xyz))))); }
+@fragment fn fTrail(i: VO) -> FOut { let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(SNOW*(sunC()*.16*sh+skyC()*.72)*(.86+.3*i.c.r*i.c.r),i.c.a*(1.-smoothstep(.75,1.,abs(i.c.r)))*(1.-smoothstep(90.,320.,distance(i.w,F.eye.xyz)))*(1.-i.c.g*trackIn(i.w.xz)))); }
 struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) a: f32, @location(2) l: vec3f }
-@vertex fn vPuff(@builtin(vertex_index) v: u32,@location(0) p: vec4f,@location(1) a: f32) -> SO { let q=vec2f(f32(v&1u),f32(v>>1u))*2.-1.; let w=p.xyz+normalize(F.right.xyz)*q.x*p.w+normalize(F.up.xyz)*q.y*p.w; let sh=terrainSun(p.xz)*shadow1(p.xyz,.3); return SO(F.vp*vec4f(w,1.),q,a,SNOW*(sunC()*.45*sh+skyC()*1.1)); }
+@vertex fn vPuff(@builtin(vertex_index) v: u32,@location(0) p: vec4f,@location(1) a: f32) -> SO { let q=vec2f(f32(v&1u),f32(v>>1u))*2.-1.; let w=p.xyz+normalize(F.right.xyz)*q.x*p.w+normalize(F.up.xyz)*q.y*p.w; let sh=terrainSun(p.xz)*shadow1(p.xyz,.3); return SO(F.vp*vec4f(w,1.),q,a*smoothstep(p.w*3.,p.w*3.+3.,distance(p.xyz,F.eye.xyz)),SNOW*(sunC()*.45*sh+skyC()*1.1)); }
 @fragment fn fPuff(i: SO) -> FOut { let r=1.-dot(i.q,i.q); if(r<=0.){discard;} return FOut(vec4f(i.l,r*r*i.a)); }
 `;
-export const postWGSL = viewWGSL.replace(/@group[^\n]*/g, '') + frameWGSL.replace(/@group\(0\) @binding\([1-8]\)[^\n]*\n/g, '').replace(/fn lightUV[\s\S]*?(?=struct FOut)/, '') + /* wgsl */`
+export const postWGSL = viewWGSL.replace(/@group[^\n]*/g, '') + frameWGSL.replace(/@group\(0\) @binding\((?:[1-9]|10)\)[^\n]*\n/g, '').replace(/fn lightUV[\s\S]*?(?=struct FOut)/, '') + /* wgsl */`
 @group(0) @binding(1) var A: texture_2d<f32>; @group(0) @binding(2) var B: texture_2d<f32>; @group(0) @binding(3) var D: texture_depth_2d; @group(0) @binding(4) var smp: sampler;
 struct SO {
   @builtin(position) pos: vec4f, @location(0) uv: vec2f,

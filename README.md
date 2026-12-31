@@ -43,10 +43,10 @@ GPU clocks, power settings and background load affect these results. Adaptive re
 | Mode | Key | What you do |
 |---|---|---|
 | 🎬 Flight | `1` | Watch the 30-second camera flight. `Space` pauses |
-| 🏂 Ride | `2` | `A`/`D` steer, `W` tuck, `Shift` boost, `S` brake, `Space` jump, `R` restart |
+| 🏂 Ride | `2` | `A`/`D` steer, `W` tuck, `W` with a turn to dig the edge in, `Shift` boost, `S` brake, hold and release `Space` to jump, `R` restart |
 | 🦅 Explore | `3` | `WASD` move, drag to look, `Q`/`E` down and up, `Shift` fast |
 
-`L` switches on blinking Christmas lights on every tree, in every mode. The scene eases to dusk while they are lit. `H` hides the panel. On a touchscreen, drag to steer and tap with a second finger to jump.
+`L` switches on blinking Christmas lights on every tree, in every mode. The scene eases to dusk while they are lit. `M` turns the sound on or off; it starts with your first click or key press. `H` hides the panel. On a touchscreen, drag to steer and tap with a second finger to jump.
 
 ## 🚀 Run it locally
 
@@ -66,6 +66,7 @@ URL options:
 | `?res=1080` | Maximum render height |
 | `?fixed&lod=4.2` | Turn the budget controller off and fix the detail level |
 | `?lights` | Start with the Christmas lights on |
+| `?mute` | Start with the sound off |
 | `?mode=ride` | Start in a mode: `cine`, `ride` or `fly` |
 
 ## 🔧 How it works
@@ -76,7 +77,10 @@ URL options:
 4. 🖌️ **Drawing.** Seven indirect draw calls cover every tree.
 5. 🎄 **Lights.** Bulbs reuse the visible-tree lists, so hidden trees cost nothing. Five more indirect draws hang up to 160 bulbs on each nearby tree, at the tips of branches that every detail level keeps. Trees drawn as silhouettes light up in their own fragment shader. The bulbs glow but do not light other objects.
 6. 🌅 **Shadows.** Three cached levels follow the camera and refresh a slice at a time. A fourth map covers the whole world and is baked once.
-7. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
+7. 🏂 **Board.** Steering tips the board onto its edge. The sidecut and edge angle set the turn radius, and the snow sets how much force the edge can hold before it skids. Holding a turn tightens it, and releasing a clean one gives back some speed.
+8. ❄️ **Snow.** The board presses its track into a height map around the rider, 2.5 cm per texel. The terrain shader gives it depth and shadow. Carving cuts a slot, skidding scrapes a wide band, and powder takes a deep trench.
+9. 🔊 **Sound.** Everything is synthesised in the browser, with no audio files: wind, trees, birds, the edge on snow, landings and falls.
+10. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
 
 The renderer uses the display’s pixel density up to about 1.44 megapixels on touch devices and 2.36 megapixels on desktop. Rotating a phone preserves the pixel budget. The `res` option overrides that budget with a height limit.
 
@@ -90,7 +94,7 @@ A controller watches GPU time and adjusts clump size to stay inside the budget. 
 
 ```
 engine/   renderer, culling, tree and world generation, shaders
-game/     course, features, rider, cameras and UI
+game/     course, features, rider, sound, cameras and UI
 tools/    dev server, benchmark, checks, screenshots
 ```
 
@@ -103,6 +107,8 @@ npm run bench                      # startup time and real-time flight with GPU 
 npm run bench -- --json=flight.json # save frame samples and compositor event times
 node tools/stability.mjs           # measure shimmer at three stationary cameras
 node tools/verify.mjs all          # occlusion, riding, course memory and GPU timing
+node tools/ride.mjs                # board physics, with pictures of the track it leaves
+node tools/sound.mjs               # each mode's sound rendered to WAV, with level checks
 node tools/mobile.mjs              # wide phone view at 540p, timed on the host GPU
 node tools/recover.mjs             # resolution climbs back after an overload
 npm run shots -- shots 2 9 24      # stills at chosen times
