@@ -21,8 +21,8 @@ fn clumpVert(tr: Tree, c: Clump, idx: f32, lim: f32, N: f32, vi: u32) -> P {
 }
 fn meshVert(vi: u32, ii: u32) -> P {
   let e=list[BIN_OFF[BIN]+ii];
-  if(BIN==0u){ let i=e&0xffffffu; let li=e>>24u; let tr=unpackTree(i,trees[i]); let N=max(wanted(treePx(V,tr),V.lod.y)*facing(V,tr,bounds[tr.v*SECTIONS+li/LEVELS].xyz),f32(MID)); let k=vi/VPC; let lvl=li%LEVELS; let c=clumps[tr.v*FULL+(li/LEVELS)*LEVELS*CLUSTER+lvl*CLUSTER+k]; return clumpVert(tr,c,f32(lvl*CLUSTER+k),max(N/f32(SECTIONS),1.)*1.0,N,vi%VPC); }
-  let tr=unpackTree(e,trees[e]); let N=wanted(treePx(V,tr),V.lod.y); let k=vi/VPC; let c=clumps[VARIANTS*FULL+tr.v*MID+k]; return clumpVert(tr,c,f32(k/SECTIONS),N/f32(SECTIONS),N,vi%VPC);
+  if(BIN==0u){ let i=e&0xffffffu; let li=e>>24u; let tr=unpackTree(i,trees[i]); let N=max(wanted(treePx(V,tr),V)*facing(V,tr,bounds[tr.v*SECTIONS+li/LEVELS].xyz),f32(MID)); let k=vi/VPC; let lvl=li%LEVELS; let c=clumps[tr.v*FULL+(li/LEVELS)*LEVELS*CLUSTER+lvl*CLUSTER+k]; return clumpVert(tr,c,f32(lvl*CLUSTER+k),max(N/f32(SECTIONS),1.)*1.0,N,vi%VPC); }
+  let tr=unpackTree(e,trees[e]); let N=wanted(treePx(V,tr),V); let k=vi/VPC; let c=clumps[VARIANTS*FULL+tr.v*MID+k]; return clumpVert(tr,c,f32(k/SECTIONS),N/f32(SECTIONS),N,vi%VPC);
 }
 fn farVert(vi: u32, ii: u32) -> P {
   let nv=select(3u,7u,BIN==5u); let slot=ii*BIN_BATCH[BIN]+vi/nv; if(slot>=min(cnt[2u+BIN],BIN_CAP[BIN])){ return P(vec3f(0.,-1e5,0.),vec3f(0,1,0),vec2f(0),vec4f(0),vec3f(0)); }
@@ -66,11 +66,25 @@ fn lit(alb: vec3f, n: vec3f, sh: f32, ao: f32, wrap: f32) -> vec3f { let nl=max(
   let s=smoothstep(.36,.70,nz.z+.04); let alb=mix(NEEDLE,SNOW,s*.66+.03); let c=lit(alb,n,i.sh*(.32+.36*i.uv.x),.34+.22*i.uv.x,.12); return FOut(vec4f(fogged(c,i.w),1.)); }
 `;
 export const terrainWGSL = viewWGSL + frameWGSL + /* wgsl */`
-fn Hb(p: vec2f) -> f32 { let g=clamp((p+HALF)/CELL,vec2f(0),vec2f(f32(HRES)-1.001)); let i=vec2i(g); let f=fract(g); let a=textureLoad(hT,i,0).x; let b=textureLoad(hT,i+vec2i(1,0),0).x; let c=textureLoad(hT,i+vec2i(0,1),0).x; let d=textureLoad(hT,i+1,0).x; return mix(mix(a,b,f.x),mix(c,d,f.x),f.y); }
+// Grid vertices always land on height texels, including the clamped border.
+fn gridHeight(p: vec2f) -> f32 {
+  return textureLoad(hT,clamp(vec2i((p+HALF)/CELL),vec2i(0),vec2i(HRES-1)),0).x;
+}
 struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f }
 @vertex fn vs(@location(0) g: vec2f,@location(1) inst: vec4f) -> VO {
-  let s=inst.z; var p=inst.xy+g*s; let che=max(abs(p.x-F.eye.x),abs(p.y-F.eye.z))/(144.*s); let m=smoothstep(.72,.97,che)*inst.w; p-=fract(g*.5)*2.*s*m; p=clamp(p,vec2f(-HALF),vec2f(HALF-CELL*1.01));
-  let w=vec3f(p.x,Hb(p),p.y); return VO(F.vp*vec4f(w,1.),w); }
+  let s=inst.z; let p=inst.xy+g*s;
+  // A ring ends 3..5 patches from the eye. Its parent must still be
+  // unmorphed there (at most 2.5 parent patches). Keep xz fixed and
+  // interpolate heights onto the parent edge or its anti-diagonal.
+  let d=max(abs(p.x-F.eye.x),abs(p.y-F.eye.z))/s;
+  let m=smoothstep(121.,143.,d)*inst.w;
+  var h=gridHeight(p);
+  let delta=fract(g*.5)*vec2f(2.,-2.)*s;
+  if(m>0. && any(delta!=vec2f(0.))){
+    h=mix(h,.5*(gridHeight(p-delta)+gridHeight(p+delta)),m);
+  }
+  let xz=clamp(p,vec2f(-HALF),vec2f(HALF-CELL));
+  let w=vec3f(xz.x,h,xz.y); return VO(F.vp*vec4f(w,1.),w); }
 @fragment fn fs(i: VO) -> FOut {
   let p=i.w.xz; let uv=(p+HALF)/WORLD+.5/f32(HRES); var g=textureSample(nT,smp,uv).xy; let m=textureSample(mT,smp,uv); let d=distance(i.w,F.eye.xyz);
   let pr=vec2f(p.x*.829-p.y*.559,p.x*.559+p.y*.829); let ps=vec2f(p.x*.423+p.y*.906,p.y*.423-p.x*.906); let a=textureSample(noiseT,smp,pr/61.); let b=textureSample(noiseT,smp,ps/vec2f(9.3,14.1)); let c=textureSample(noiseT,smp,p/1.9); let e=textureSample(noiseT,smp,p/410.);
@@ -104,19 +118,35 @@ struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) a
 `;
 export const postWGSL = viewWGSL.replace(/@group[^\n]*/g, '') + frameWGSL.replace(/@group\(0\) @binding\([1-8]\)[^\n]*\n/g, '').replace(/fn lightUV[\s\S]*?(?=struct FOut)/, '') + /* wgsl */`
 @group(0) @binding(1) var A: texture_2d<f32>; @group(0) @binding(2) var B: texture_2d<f32>; @group(0) @binding(3) var D: texture_depth_2d; @group(0) @binding(4) var smp: sampler;
-struct SO { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
-@vertex fn vs(@builtin(vertex_index) i: u32) -> SO { let q=vec2f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.); return SO(vec4f(q,0.,1.),vec2f(q.x,-q.y)*.5+.5); }
+struct SO {
+  @builtin(position) pos: vec4f, @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) wx: vec3f, @location(2) @interpolate(flat) wy: vec3f
+}
+// The reconstruction kernel is separable and identical for every pixel.
+fn kernel(j: f32) -> vec3f {
+  let d=vec3f(-1.,0.,1.)-j; let w=exp(-2.2*d*d);
+  return w/(w.x+w.y+w.z);
+}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> SO {
+  let q=vec2f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.);
+  return SO(vec4f(q,0.,1.),vec2f(q.x,-q.y)*.5+.5,kernel(F.mb.z),kernel(F.mb.w));
+}
 fn world(uv: vec2f, z: f32) -> vec3f { let q=vec2f(uv.x*2.-1.,1.-uv.y*2.); return F.eye.xyz+(F.fwd.xyz+F.right.xyz*q.x+F.up.xyz*q.y)*(F.misc.z/max(z,1e-6)); }
 fn prevUV(p: vec3f) -> vec2f { let c=F.prevVp*vec4f(p,1.); return vec2f(c.x,-c.y)/c.w*.5+.5; }
 fn tm(c: vec3f) -> vec3f { return c/(1.+max(c.r,max(c.g,c.b))); } fn itm(c: vec3f) -> vec3f { return c/max(1.-max(c.r,max(c.g,c.b)),.002); }
 @fragment fn taa(i: SO) -> @location(0) vec4f {
-  let c=vec2i(i.pos.xy); let mx=vec2i(F.res.xy)-1; var m1=vec3f(0); var m2=vec3f(0); var cur=vec3f(0); var a=1.; var z=0.; var ws=0.;
-  for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){ let q=clamp(c+vec2i(x,y),vec2i(0),mx); let s=textureLoad(A,q,0); let t=tm(s.rgb); m1+=t; m2+=t*t; let o=vec2f(f32(x),f32(y))-F.mb.zw; let w=exp(-2.2*dot(o,o)); cur+=t*w; ws+=w; if(x==0&&y==0){a=s.a;} z=max(z,textureLoad(D,q,0)); }}
-  cur/=ws; m1/=9.; let sd=sqrt(max(m2/9.-m1*m1,vec3f(0))); let p=prevUV(world(i.uv,z)); if(F.misc.w<.5||any(p<vec2f(0))||any(p>vec2f(1))){return vec4f(itm(cur),a);}
+  let c=vec2i(i.pos.xy); let mx=vec2i(F.res.xy)-1; var m1=vec3f(0); var m2=vec3f(0); var cur=vec3f(0); var a=1.; var z=0.;
+  for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){ let q=clamp(c+vec2i(x,y),vec2i(0),mx); let s=textureLoad(A,q,0); let t=tm(s.rgb); m1+=t; m2+=t*t; cur+=t*(i.wx[x+1]*i.wy[y+1]); if(x==0&&y==0){a=s.a;} z=max(z,textureLoad(D,q,0)); }}
+  m1/=9.; let sd=sqrt(max(m2/9.-m1*m1,vec3f(0))); let p=prevUV(world(i.uv,z)); if(F.misc.w<.5||any(p<vec2f(0))||any(p>vec2f(1))){return vec4f(itm(cur),a);}
   // Catmull-Rom history (5 taps) keeps distant trees crisp in motion
   let sp=p*F.res.xy; let t1=floor(sp-.5)+.5; let f=sp-t1; let w0=f*(-.5+f*(1.-.5*f)); let w1=1.+f*f*(-2.5+1.5*f); let w2=f*(.5+f*(2.-1.5*f)); let w3=f*f*(-.5+.5*f); let w12=w1+w2; let t0=(t1-1.)*F.res.zw; let t3=(t1+2.)*F.res.zw; let t12=(t1+w2/w12)*F.res.zw;
   var h=textureSampleLevel(B,smp,vec2f(t12.x,t0.y),0.).rgb*w12.x*w0.y+textureSampleLevel(B,smp,vec2f(t0.x,t12.y),0.).rgb*w0.x*w12.y+textureSampleLevel(B,smp,t12,0.).rgb*w12.x*w12.y+textureSampleLevel(B,smp,vec2f(t3.x,t12.y),0.).rgb*w3.x*w12.y+textureSampleLevel(B,smp,vec2f(t12.x,t3.y),0.).rgb*w12.x*w3.y;
-  h=tm(max(h/(w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y),vec3f(0))); h=clamp(h,m1-sd*1.15,m1+sd*1.15); let k=mix(.09,.35,1.-a); return vec4f(itm(mix(h,cur,k)),a); }
+  h=tm(max(h/(w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y),vec3f(0)));
+  // A subpixel tree or window can miss every sample in the current
+  // neighborhood. Allow a small residual in tone-mapped history at distance.
+  let farWeight=1.-smoothstep(.0002,.0015,z);
+  let band=sd*(1.15+.45*farWeight)+.032*farWeight;
+  h=clamp(h,m1-band,m1+band); let k=mix(.09-.025*farWeight,.35,1.-a); return vec4f(itm(mix(h,cur,k)),a); }
 @fragment fn down(i: SO) -> @location(0) vec4f { let t=1./vec2f(textureDimensions(A)); var c=vec3f(0); for(var k=0u;k<4u;k++){ let o=vec2f(f32(k&1u),f32(k>>1u))*2.-1.; let s=textureSampleLevel(A,smp,i.uv+o*t,0.).rgb; c+=min(s,vec3f(6.)); } return vec4f(c*.25,1.); }
 @fragment fn upb(i: SO) -> @location(0) vec4f { let t=1./vec2f(textureDimensions(A)); var c=vec3f(0); for(var k=0u;k<4u;k++){ let o=(vec2f(f32(k&1u),f32(k>>1u))*2.-1.)*.75; c+=textureSampleLevel(A,smp,i.uv+o*t,0.).rgb; } return vec4f(c*.25,.5); }
 fn aces(x: vec3f) -> vec3f { return saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14)); }

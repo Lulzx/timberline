@@ -1,6 +1,6 @@
 import { wgslConfig } from '../config.js';
 export const viewWGSL = wgslConfig + /* wgsl */`
-struct View { vp: mat4x4f, prevVp: mat4x4f, planes: array<vec4f,4>, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, lod: vec4f, range: vec4u, hzb: vec4f }
+struct View { vp: mat4x4f, prevVp: mat4x4f, planes: array<vec4f,4>, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, lod: vec4f, range: vec4u, hzb: vec2f, pixelScale: f32 }
 struct Tree { p: vec3f, s: f32, rot: f32, v: u32, tint: f32 }
 fn tileOrigin(t: u32) -> vec2f { return vec2f(f32(t%TILES),f32(t/TILES))*TILE-HALF; }
 fn unpackTree(i: u32, d: vec2u) -> Tree { let o=tileOrigin(i/SLOTS); let l=vec2f(f32(d.x&4095u),f32((d.x>>12u)&4095u))/4095.*TILE;
@@ -9,7 +9,12 @@ fn unpackTree(i: u32, d: vec2u) -> Tree { let o=tileOrigin(i/SLOTS); let l=vec2f
 fn treePx(V: View, t: Tree) -> f32 { let d=select(distance(V.eye.xyz,t.p+vec3f(0.,t.s*TREE_H*.5,0.)),1.,V.eye.w>.5); return t.s*TREE_H*V.lod.x/max(d,2.); }
 // Far half of a crown is hidden behind the near half, so it gets a coarser cut of the same data
 fn facing(V: View, t: Tree, c: vec3f) -> f32 { let o=c.xz/max(length(c.xz),.05); let w=vec2f(cos(t.rot)*o.x-sin(t.rot)*o.y,sin(t.rot)*o.x+cos(t.rot)*o.y); let e=normalize(select(V.eye.xz-t.p.xz,-V.fwd.xz,V.eye.w>.5)); return mix(.34,1.,smoothstep(-.45,.15,dot(w,e))); }
-fn wanted(px: f32, tgt: f32) -> f32 { return min(1.44*px*px/(tgt*tgt),f32(FULL)); }
+// Keep the transition from a solid crown to separate branches at a stable
+// screen size. Only larger trees respond to changes in the frame budget.
+fn wanted(px: f32, V: View) -> f32 {
+  let scale=V.pixelScale;
+  let tgt=select(mix(5.*scale,V.lod.y,smoothstep(25.*scale,44.*scale,px)),V.lod.y,V.eye.w>.5);
+  return min(1.44*px*px/(tgt*tgt),f32(FULL)); }
 `;
 export const cullWGSL = viewWGSL + /* wgsl */`
 struct Tile { lo: f32, hi: f32, count: u32, first: u32 }
@@ -17,7 +22,7 @@ struct Tile { lo: f32, hi: f32, count: u32, first: u32 }
 @group(0) @binding(1) var<storage,read> tiles: array<Tile>;
 @group(0) @binding(2) var<storage,read> trees: array<vec2u>;
 @group(0) @binding(3) var<storage,read_write> chunks: array<u32>;
-@group(0) @binding(4) var<storage,read_write> cnt: array<atomic<u32>,16>;   // 0 chunks, 1 near trees, 2..8 bins, 9 visible, 10 occluded
+@group(0) @binding(4) var<storage,read_write> cnt: array<atomic<u32>,16>;   // 0 chunks, 1 near trees, 2..8 bins, 10 occluded
 @group(0) @binding(5) var<storage,read_write> list: array<u32>;
 @group(0) @binding(6) var<storage,read_write> nearT: array<u32>;
 @group(0) @binding(7) var<storage,read> bounds: array<vec4f>;
@@ -27,17 +32,34 @@ fn inFrustum(c: vec3f, r: f32) -> bool { for(var i=0;i<4;i++){ if(dot(V.planes[i
 // Conservative box test against last frame's depth pyramid (static world, so only parallax can lag, by one frame)
 fn occluded(lo: vec3f, hi: vec3f) -> bool {
   if(V.lod.z<.5){return false;}
-  var a=vec2f(1e9); var b=vec2f(-1e9); var w=1e9;
-  for(var i=0u;i<8u;i++){ let p=select(lo,hi,vec3<bool>((i&1u)>0u,(i&2u)>0u,(i&4u)>0u)); let c=V.prevVp*vec4f(p,1.); if(c.w<V.lod.w*2.){return false;} let q=c.xy/c.w; a=min(a,q); b=max(b,q); w=min(w,c.w); }
-  if(any(b<vec2f(-1.))||any(a>vec2f(1.))){return false;}
-  let u0=clamp(vec2f(a.x,-b.y)*.5+.5,vec2f(0.),vec2f(.9999))*V.hzb.xy; let u1=clamp(vec2f(b.x,-a.y)*.5+.5,vec2f(0.),vec2f(.9999))*V.hzb.xy;
-  let e=max(u1.x-u0.x,u1.y-u0.y); let l=i32(clamp(ceil(log2(max(e,1.))),0.,V.hzb.z-1.)); let c0=vec2i(u0)>>vec2u(u32(l)); let c1=vec2i(u1)>>vec2u(u32(l));
-  let z=min(min(textureLoad(hzb,c0,l).x,textureLoad(hzb,c1,l).x),min(textureLoad(hzb,vec2i(c0.x,c1.y),l).x,textureLoad(hzb,vec2i(c1.x,c0.y),l).x));
+  // Bound screen-space displacement about the projected center. Subtract
+  // the center ray before taking absolute values to keep off-axis boxes tight.
+  let center=V.prevVp*vec4f((lo+hi)*.5,1.);
+  let halfSize=(hi-lo)*.5;
+  let w=center.w-dot(abs(vec3f(V.prevVp[0].w,V.prevVp[1].w,V.prevVp[2].w)),halfSize);
+  if(w<V.lod.w*2.){return false;}
+  let q=center.xy/center.w;
+  let radius=(abs(V.prevVp[0].xy-q*V.prevVp[0].w)*halfSize.x+
+              abs(V.prevVp[1].xy-q*V.prevVp[1].w)*halfSize.y+
+              abs(V.prevVp[2].xy-q*V.prevVp[2].w)*halfSize.z)/w;
+  let a=q-radius; let b=q+radius;
+  // Leave a subpixel margin for subpixel movement and never extrapolate
+  // previous-frame depth into newly visible areas.
+  let u0=(vec2f(a.x,-b.y)*.5+.5)*V.hzb.xy-.25;
+  let u1=(vec2f(b.x,-a.y)*.5+.5)*V.hzb.xy+.25;
+  if(any(u0<vec2f(0.))||any(u1>=V.hzb.xy)){return false;}
+  // Finest mip that fits the entire box in four taps, including
+  // boxes that straddle a mip boundary.
+  let start=vec2u(u0); let end=vec2u(u1); let span=end-start;
+  var l=firstLeadingBit(max(1u,max(span.x,span.y)));
+  var c0=start>>vec2u(l); var c1=end>>vec2u(l);
+  if(any(c1-c0>vec2u(1))){ l++; c0>>=vec2u(1); c1>>=vec2u(1); }
+  let z=min(min(textureLoad(hzb,c0,l).x,textureLoad(hzb,c1,l).x),min(textureLoad(hzb,vec2u(c0.x,c1.y),l).x,textureLoad(hzb,vec2u(c1.x,c0.y),l).x));
   return V.lod.w/w<z;
 }
 @compute @workgroup_size(64) fn cullTiles(@builtin(global_invocation_id) id: vec3u) {
   let t=id.x+V.range.x; if(t>=V.range.y){return;} let k=tiles[t]; if(k.count==0u){return;}
-  let o=tileOrigin(t); let lo=vec3f(o.x-3.,k.lo,o.y-3.); let hi=vec3f(o.x+TILE+3.,k.hi,o.y+TILE+3.); let c=(lo+hi)*.5; let e=(hi-lo)*.5;
+  let o=tileOrigin(t); let lo=vec3f(o.x-5.,k.lo-1.,o.y-5.); let hi=vec3f(o.x+TILE+5.,k.hi+1.,o.y+TILE+5.); let c=(lo+hi)*.5; let e=(hi-lo)*.5;
   for(var i=0;i<4;i++){ let p=V.planes[i]; if(dot(p.xyz,c)+p.w<-dot(abs(p.xyz),e)){return;} }
   if(V.eye.w<.5){ if(dot(c-V.eye.xyz,V.fwd.xyz)<-dot(abs(V.fwd.xyz),e)){return;} if(occluded(lo,hi)){atomicAdd(&cnt[10],k.count); return;} }
   let n=(k.count+127u)/128u; let at=atomicAdd(&cnt[0],n); for(var i=0u;i<n;i++){ if(at+i<CHUNK_CAP){chunks[at+i]=t*4u+i;} }
@@ -47,16 +69,16 @@ fn push(b: u32, x: u32) { let at=atomicAdd(&cnt[2u+b],1u); if(at<BIN_CAP[b]){lis
   let ch=chunks[wg.x]; let t=ch>>2u; let k=(ch&3u)*128u+li; if(k>=tiles[t].count){return;}
   let i=t*SLOTS+k; let tr=unpackTree(i,trees[i]); let h=tr.s*TREE_H; let c=tr.p+vec3f(0.,h*.5,0.);
   if(!inFrustum(c,h*.56)){return;}
-  let r=tr.s*2.5; if(occluded(tr.p+vec3f(-r,.3,-r),tr.p+vec3f(r,h,r))){atomicAdd(&cnt[10],1u); return;}
-  atomicAdd(&cnt[9],1u);
-  let px=treePx(V,tr); let N=wanted(px,V.lod.y);
+  let r=tr.s*3.3; if(occluded(tr.p+vec3f(-r,-.5,-r),tr.p+vec3f(r,h+.5,r))){atomicAdd(&cnt[10],1u); return;}
+
+  let px=treePx(V,tr); let N=wanted(px,V);
   if(N>f32(MID)){ let at=atomicAdd(&cnt[1],1u); if(at<NEAR_CAP){nearT[at]=i;} return; }
-  if(N>256.){push(1u,i);} else if(N>128.){push(2u,i);} else if(N>64.){push(3u,i);} else if(N>34.){push(4u,i);} else if(px>V.lod.y*2.6){push(5u,i);} else {push(6u,i);}
+  if(N>256.){push(1u,i);} else if(N>128.){push(2u,i);} else if(N>64.){push(3u,i);} else if(N>34.){push(4u,i);} else if(px>select(11.*V.pixelScale,V.lod.y*2.6,V.eye.w>.5)){push(5u,i);} else {push(6u,i);}
 }
 @compute @workgroup_size(128) fn cullNear(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let i=nearT[wg.x]; let tr=unpackTree(i,trees[i]); let N=wanted(treePx(V,tr),V.lod.y); let lvl=li%LEVELS; let sec=li/LEVELS; let b=bounds[tr.v*SECTIONS+sec];
+  let i=nearT[wg.x]; let tr=unpackTree(i,trees[i]); let N=wanted(treePx(V,tr),V); let lvl=li%LEVELS; let sec=li/LEVELS; let b=bounds[tr.v*SECTIONS+sec];
   if(f32(lvl*CLUSTER)>=max(N*facing(V,tr,b.xyz),f32(MID))/f32(SECTIONS)){return;} let cs=vec2f(cos(tr.rot),sin(tr.rot)); let c=tr.p+tr.s*vec3f(cs.x*b.x-cs.y*b.z,b.y,cs.y*b.x+cs.x*b.z); let r=b.w*tr.s;
-  if(!inFrustum(c,r)){return;} if(occluded(c-r*.8,c+r*.8)){return;}
+  if(!inFrustum(c,r)){return;} if(occluded(c-r,c+r)){return;}
   push(0u,i|(li<<24u));
 }`;
 export const argsWGSL = wgslConfig + /* wgsl */`

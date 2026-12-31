@@ -1,4 +1,4 @@
-import { WORLD, TILES, SUN, BINS, NEAR_CAP, CHUNK_CAP, CLUSTER, MID } from './config.js';
+import { WORLD, HRES, CELL, TILES, SUN, BINS, NEAR_CAP, CHUNK_CAP, CLUSTER, MID } from './config.js';
 import { V, mul4, viewFrom, perspInfRev, planesOf, rng, clamp } from './math.js';
 import { buildTrees } from './treegen.js';
 import { cullWGSL, argsWGSL, hzbWGSL } from './shaders/common.js';
@@ -75,11 +75,12 @@ export class Renderer {
   }
   #cullBG(s, hz) { return this.gpu.group(this.L.cull, [s.u, this.world.tiles, this.world.trees, s.chunks, s.cnt, s.list, s.near, this.bounds, hz]); }
   #writeView(s, o) {
+    s.tileGroups = Math.ceil((o.tiles ? o.tiles[1] - o.tiles[0] : TILES * TILES) / 64);
     const f = new Float32Array(s.ud), u = new Uint32Array(s.ud); f.set(o.vp, 0); f.set(o.prevVp ?? o.vp, 16); o.planes.forEach((p, i) => f.set(p, 32 + i * 4)); f.set([...o.eye, o.ortho ? 1 : 0], 48); f.set([...o.right, 0], 52); f.set([...o.up, 0], 56); f.set([...o.fwd, 0], 60);
-    f.set([o.focal, o.tgt, o.occ ? 1 : 0, NEARZ], 64); u.set([o.tiles?.[0] ?? 0, o.tiles?.[1] ?? TILES * TILES, 0, 0], 68); f.set(this.hz ? [this.hz.w, this.hz.h, this.hz.n, 0] : [1, 1, 1, 0], 72); this.gpu.queue.writeBuffer(s.u, 0, s.ud);
+    f.set([o.focal, o.tgt, o.occ ? 1 : 0, NEARZ], 64); u.set([o.tiles?.[0] ?? 0, o.tiles?.[1] ?? TILES * TILES, 0, 0], 68); f.set([this.hz?.w ?? 1, this.hz?.h ?? 1, o.ortho ? 1 : this.h / 1080, 0], 72); this.gpu.queue.writeBuffer(s.u, 0, s.ud);
   }
   #cull(enc, s, name) {
-    enc.clearBuffer(s.cnt); const p = enc.beginComputePass({ timestampWrites: this.gpu.timer.pass(name) }), run = (k, bg, ind, off) => { p.setPipeline(this.P[k]); p.setBindGroup(0, bg); ind ? p.dispatchWorkgroupsIndirect(ind, off) : p.dispatchWorkgroups(k === 'cullTiles' ? Math.ceil(TILES * TILES / 64) : 1); };
+    enc.clearBuffer(s.cnt); const p = enc.beginComputePass({ timestampWrites: this.gpu.timer.pass(name) }), run = (k, bg, ind, off) => { p.setPipeline(this.P[k]); p.setBindGroup(0, bg); ind ? p.dispatchWorkgroupsIndirect(ind, off) : p.dispatchWorkgroups(k === 'cullTiles' ? s.tileGroups : 1); };
     run('cullTiles', s.cullBG); run('argsTrees', s.argsBG); run('cullTrees', s.cullBG, s.args, 0); run('argsNear', s.argsBG); run('cullNear', s.cullBG, s.args, 16); run('argsDraw', s.argsBG); p.end();
   }
   #drawTrees(p, s, prefix) { p.setBindGroup(1, s.treeBG); for (let b = 0; b < 7; b++) { p.setPipeline(this.P[prefix + b]); p.setIndexBuffer(this.ib[b], 'uint16'); p.drawIndexedIndirect(s.args, 32 + b * 20); } }
@@ -125,11 +126,33 @@ export class Renderer {
     this.pgDown = [this.hist.map(x => pg(x, this.noise)), ...this.bloom.slice(0, -1).map(x => pg(x, this.noise))]; this.pgUp = this.bloom.map(x => pg(x, this.noise));
     this.targets = [this.color, this.depth, ...this.hist, ...this.bloom, this.hz.t]; this.valid = false;
   }
+  // The morphed heights are convex combinations of samples in this patch.
+  // Cache their range so the frustum can reject whole patches above/below view.
+  patchBounds = new Map();
+  #patchBounds(x, z, step) {
+    const key = `${step}/${x}/${z}`;
+    let bounds = this.patchBounds.get(key);
+    if (bounds) return bounds;
+    const startX = (x + WORLD / 2) / CELL, startZ = (z + WORLD / 2) / CELL;
+    let lo = Infinity, hi = -Infinity;
+    for (let j = 0; j <= PATCH; j++) {
+      const row = clamp(startZ + j * step / CELL, 0, HRES - 1) * HRES;
+      for (let i = 0; i <= PATCH; i++) {
+        const y = this.world.heights[row + clamp(startX + i * step / CELL, 0, HRES - 1)];
+        lo = Math.min(lo, y); hi = Math.max(hi, y);
+      }
+    }
+    bounds = { center: [x + PATCH * step / 2, (lo + hi) / 2, z + PATCH * step / 2], halfHeight: (hi - lo) / 2 + 1 };
+    this.patchBounds.set(key, bounds);
+    return bounds;
+  }
   #terrainPatches(cam, planes) {
     const out = [], e = cam.eye, HALF = WORLD / 2; let inner = null;
-    for (let l = 0; l < 5; l++) { const s = 2.5 * 2 ** l, ps = PATCH * s, cx = Math.round(e[0] / (2 * ps)) * 2 * ps, cz = Math.round(e[2] / (2 * ps)) * 2 * ps;
-      for (let j = -4; j < 4; j++) for (let i = -4; i < 4; i++) { const x = cx + i * ps, z = cz + j * ps; if (x >= HALF || z >= HALF || x + ps <= -HALF || z + ps <= -HALF) continue; if (inner && x >= inner[0] - 1 && x + ps <= inner[2] + 1 && z >= inner[1] - 1 && z + ps <= inner[3] + 1) continue;
-        const c = [x + ps / 2, 1250, z + ps / 2], h = ps / 2 + 2; if (planes.some(p => V.dot(p, c) + p[3] < -(h * (Math.abs(p[0]) + Math.abs(p[2])) + 1450 * Math.abs(p[1])))) continue; out.push(x, z, s, l < 4 ? 1 : 0); }
+    for (let l = 0; l < 5; l++) { const s = CELL * 2 ** l, ps = PATCH * s, cx = l === 4 ? 0 : Math.round(e[0] / (2 * ps)) * 2 * ps, cz = l === 4 ? 0 : Math.round(e[2] / (2 * ps)) * 2 * ps;
+      // The outer ring must reach both world edges even from a corner.
+      const radius = l === 4 ? Math.ceil(HALF / ps) : 4;
+      for (let j = -radius; j < radius; j++) for (let i = -radius; i < radius; i++) { const x = cx + i * ps, z = cz + j * ps; if (x >= HALF || z >= HALF || x + ps <= -HALF || z + ps <= -HALF) continue; if (inner && x >= inner[0] - 1 && x + ps <= inner[2] + 1 && z >= inner[1] - 1 && z + ps <= inner[3] + 1) continue;
+        const { center: c, halfHeight } = this.#patchBounds(x, z, s), h = ps / 2 + 2; if (planes.some(p => V.dot(p, c) + p[3] < -(h * (Math.abs(p[0]) + Math.abs(p[2])) + halfHeight * Math.abs(p[1])))) continue; out.push(x, z, s, l < 4 ? 1 : 0); }
       inner = [cx - 4 * ps, cz - 4 * ps, cx + 4 * ps, cz + 4 * ps]; }
     return new Float32Array(out);
   }
@@ -142,7 +165,7 @@ export class Renderer {
     this.#updateCascades({ ...cam, right });
     const fd = this.fd, r0 = V.mul(right, asp / f), u0 = V.mul(up, 1 / f); fd.set(vp, 0); fd.set(prev, 16); fd.set([...cam.eye, this.layer[0]], 32); fd.set([...r0, 0], 36); fd.set([...u0, 0], 40); fd.set([...cam.fwd, 0], 44); fd.set([W, H, 1 / W, 1 / H], 48); fd.set([cam.time ?? 0, this.frame, NEARZ, this.valid ? 1 : 0], 52);
     this.casc.forEach((c, i) => fd.set(c, 56 + i * 4)); fd.set(this.worldCasc, 68); fd.set([...LR, this.layer[1]], 72); fd.set([...LU, this.layer[2]], 76); fd.set(dyn.rider ?? [0, 0, 0, 0], 80); fd.set([o.shutter * (cam.shutterScale ?? 1), W * .04, jx, -jy], 84); queue.writeBuffer(this.frameU, 0, fd);
-    this.#writeView(this.main, { vp, prevVp: prev, planes, eye: cam.eye, right, up, fwd: cam.fwd, focal: f * H / 2, tgt: this.lod * H / 1080, occ: o.occlusion && this.valid });
+    this.#writeView(this.main, { vp, prevVp: this.valid ? this.prevDepthVp : vp, planes, eye: cam.eye, right, up, fwd: cam.fwd, focal: f * H / 2, tgt: this.lod * H / 1080, occ: o.occlusion && this.valid && this.hasDepth });
     const tp = this.#terrainPatches(cam, planes); queue.writeBuffer(this.patches, 0, tp); const nd = {}; for (const k in this.dyn) { const a = dyn[k]; nd[k] = a?.length ? Math.min(a.byteLength, this.dyn[k].size) : 0; if (nd[k]) queue.writeBuffer(this.dyn[k], 0, a.buffer, a.byteOffset, nd[k]); }
     const enc = device.createCommandEncoder(), tw = n => gpu.timer.pass(n); this.#cull(enc, this.main, 'cull');
     { const p = enc.beginRenderPass({ timestampWrites: tw('scene'), colorAttachments: [{ view: this.color.createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }], depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } });
@@ -151,13 +174,14 @@ export class Renderer {
       p.setPipeline(P.terrain); p.setVertexBuffer(0, this.grid); p.setVertexBuffer(1, this.patches); p.setIndexBuffer(this.gridI, 'uint16'); p.drawIndexed(PATCH * PATCH * 6, tp.length / 4); p.setPipeline(P.sky); p.draw(3);
       if (this.fixed.tracks) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.fixed.tracks.b); p.draw(this.fixed.tracks.n); }
       if (nd.trail) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.dyn.trail); p.draw(nd.trail / 40); } if (nd.puff) { p.setPipeline(P.puff); p.setVertexBuffer(0, this.dyn.puff); p.draw(4, nd.puff / 20); } p.end(); }
-    { const p = enc.beginComputePass({ timestampWrites: tw('hzb') }); for (let l = 0; l < this.hz.n; l++) { p.setPipeline(l ? P.hzbNext : P.hzbFirst); p.setBindGroup(0, this.hzBG[l]); p.dispatchWorkgroups(Math.ceil(Math.max(1, this.hz.w >> l) / 8), Math.ceil(Math.max(1, this.hz.h >> l) / 8)); } p.end(); }
+    if (o.occlusion) { const p = enc.beginComputePass({ timestampWrites: tw('hzb') }); for (let l = 0; l < this.hz.n; l++) { p.setPipeline(l ? P.hzbNext : P.hzbFirst); p.setBindGroup(0, this.hzBG[l]); p.dispatchWorkgroups(Math.ceil(Math.max(1, this.hz.w >> l) / 8), Math.ceil(Math.max(1, this.hz.h >> l) / 8)); } p.end(); }
     const k = this.frame & 1, full = (name, pipe, bg, target, load) => { const p = enc.beginRenderPass({ timestampWrites: name ? tw(name) : undefined, colorAttachments: [{ view: target.createView(), loadOp: load ? 'load' : 'clear', storeOp: 'store' }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
     full('taa', P.taa, this.pgTAA[k], this.hist[k]); this.bloom.forEach((b, i) => full(i ? 0 : 'bloom', P.down, i ? this.pgDown[i] : this.pgDown[0][k], b)); for (let i = 3; i >= 0; i--) full(0, P.up, this.pgUp[i + 1], this.bloom[i], true);
     full('final', P.final, this.pgFinal[k], gpu.ctx.getCurrentTexture());
     const sb = this.statPool.pop(); if (sb) enc.copyBufferToBuffer(this.main.cnt, 0, sb, 0, 64); gpu.timer.resolve(enc); queue.submit([enc.finish()]);
-    gpu.timer.read(ms => this.#budget(ms)); if (sb) sb.mapAsync(1).then(() => { const c = new Uint32Array(sb.getMappedRange().slice(0)); sb.unmap(); this.statPool.push(sb); const bins = BINS.map((b, i) => Math.min(c[2 + i], b.cap)); Object.assign(this.stats, { visible: c[9], occluded: c[10], near: c[1], bins, overflow: BINS.some((b, i) => c[2 + i] > b.cap) || c[1] > NEAR_CAP || c[0] > CHUNK_CAP, tris: bins.reduce((s, n, i) => s + n * BINS[i].tris, 0) + tp.length / 4 * PATCH * PATCH * 2 }); }).catch(() => {});
-    this.prevVp = vpN; this.valid = true; this.frame++;
+    // Count near trees once, skipping bin 0 which counts their branch clusters.
+    gpu.timer.read(ms => this.#budget(ms)); if (sb) sb.mapAsync(1).then(() => { const c = new Uint32Array(sb.getMappedRange().slice(0)); sb.unmap(); this.statPool.push(sb); const bins = BINS.map((b, i) => Math.min(c[2 + i], b.cap)); Object.assign(this.stats, { visible: c.subarray(3, 9).reduce((sum, n) => sum + n, c[1]), occluded: c[10], near: c[1], bins, overflow: BINS.some((b, i) => c[2 + i] > b.cap) || c[1] > NEAR_CAP || c[0] > CHUNK_CAP, tris: bins.reduce((s, n, i) => s + n * BINS[i].tris, 0) + tp.length / 4 * PATCH * PATCH * 2 }); }).catch(() => {});
+    this.hasDepth = o.occlusion; this.prevDepthVp = vp; this.prevVp = vpN; this.valid = true; this.frame++;
   }
   /** Holds the frame budget by trading clump size (pixels) for time. Tracks the 85th percentile of recent frames. */
   #budget(ms) {
