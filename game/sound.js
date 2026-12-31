@@ -131,6 +131,11 @@ export class Sound {
       () => put('flutter', loop(7, 2, flutter(R, 13))), () => put('valley', [valley(R), valley(R)]),
       ...[0, 1, 2].flatMap(() => [() => put('land', peak([landing(R, false)], .9)), () => put('soft', peak([landing(R, true)], .9)), () => put('pop', peak([pop(R)], .8)), () => put('slough', peak([slough(R)], .8)), () => put('bird', peak([chickadee(R)], .8)), () => put('bird', peak([goldcrest(R)], .5)), () => put('owl', peak([owl(R)], .8)), () => put('pass', peak([passing(R)], .8))]),
       () => put('crash', peak([crash(R)], .95)), () => put('crash', peak([crash(R)], .95)),
+      // What he can hit. Damped and noisy, since a clear ring reads as a dropped plank
+      () => put('steel', peak([shape(ring(pink(R)(sec(.9)), [[310, 14, 3], [742, 18, 3], [1310, 20, 2], [2240, 22, 1.5]]), hit(.001, .14))], .9)),
+      () => put('stone', peak([mix(sec(.5), [peak([shape(lowpass(brown(R)(sec(.5)), 420), hit(.002, .05))], 1)[0], .8], [peak([shape(lowpass(grains(R, 5000, 700, 5000)(sec(.5)), 3800), hit(.001, .045))], 1)[0], .6])], .9)),
+      () => put('flex', peak([mix(sec(.6), [peak([shape(lowpass(pink(R)(sec(.6)), 3200), hit(.001, .022))], 1)[0], 1], [shape(lowpass(pink(R)(sec(.6)), 1500), t => .5 * Math.exp(-t / .16) * Math.max(0, Math.sin(t * 95))), .8])], .8)),
+      () => put('net', peak([shape(lowpass(grains(R, 1400, 400, 3000)(sec(.7)), 2600), t => smooth(0, .03, t) * Math.exp(-t / .16))], .8)),
       () => put('knock', peak([shape(ring(pink(R)(sec(.5)), [[165, 2.5, 4], [390, 3, 3], [820, 3, 2]]), hit(.002, .04))], .9)),
     ];
     for (const job of jobs) { job(); await new Promise(r => setTimeout(r)); } // a slice at a time, so frames keep coming
@@ -207,7 +212,8 @@ export class Sound {
     set(L.powder.gain, on * powder * (.5 * k + .6 * edge), .05); set(L.powder.f, 500 + 800 * k);
     set(L.rail.gain, r.grind && moving && !crashed ? audible * at.gain * (.35 + .5 * k) : 0, .015);
     if (was && moving && !jump && audible && was.mode === mode && Math.hypot(r.pos[0] - was.pos[0], r.pos[2] - was.pos[2]) < 15) {
-      if (crashed && !was.crashed) this.play('crash', { gain: 1.1, echo: .35 });
+      const hit = r.impact; if (hit && (this.struck ?? 0) < this.time) { this.play({ tree: 'soft', wood: 'knock' }[hit.kind] ?? hit.kind, { gain: .25 + .85 * hit.force, rate: 1.1 - .2 * hit.force, echo: .1 + .2 * hit.force }); this.struck = this.time + .09; }
+      if (crashed && !was.crashed) { if (hit?.kind === 'tree') this.play('crash', { gain: 1.1, echo: .35 }); else { this.play('soft', { gain: 1, rate: .9, echo: .3 }); this.play('slough', { gain: .45, echo: .1 }); } }
       else if (!crashed && !was.crashed) {
         if (r.grind && !was.grind) this.play('knock', { gain: .4, echo: .08 });
         if (was.pressed && !r.wasJump && (r.air > 0 || r.vel[1] > was.vel[1] + 2)) this.play('pop', { gain: .6 });
@@ -215,7 +221,7 @@ export class Sound {
         if (mode === 'ride') this.brush(r, was);
       }
     }
-    this.was = { pos: [...r.pos], vel: [...r.vel], air: r.air, grind: r.grind, crashed, pressed: r.wasJump, mode };
+    r.impact = null; this.was = { pos: [...r.pos], vel: [...r.vel], air: r.air, grind: r.grind, crashed, pressed: r.wasJump, mode };
   }
   /** Air rushing past trunks the rider only just misses. */
   brush(r, was) {

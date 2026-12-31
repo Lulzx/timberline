@@ -1,4 +1,5 @@
 import { V, clamp, lerp, smooth, rng } from '../engine/math.js';
+import { MATERIALS, touch } from './solids.js';
 import { KICKERS, riderLine } from './features.js';
 import { TILE, TILES, SLOTS, WORLD } from '../engine/config.js';
 const RED = [1.5, .02, .11, 1], BLACK = [.018, .018, .024, 1], SKIN = [.42, .24, .17, 1], BOARD = [.05, .16, .22, 1], GOG = [.9, .45, .1, 1];
@@ -19,11 +20,18 @@ export class Rider {
   reset(s) {
     const a = this.c.at(s); this.pos = [a.p[0], this.w.height(a.p[0], a.p[2]), a.p[2]]; this.vel = V.mul(a.d, 9); this.yaw = Math.atan2(a.d[2], a.d[0]); this.n = [0, 1, 0]; this.hint = -1; this.trail.length = 0; this.lastStamp = null;
     // edge: -1 left to 1 right. engage: how long it has been held. load / rebound: legs folding through a turn, then releasing.
-    Object.assign(this, { lean: 0, air: 0, crouch: .4, crash: 0, edge: 0, edgeV: 0, engage: 0, bite: 0, yawRate: 0, roll: 0, rollV: 0, force: 0, weight: G, load: 0, rebound: 0, spring: 0, turn: null, kick: null, brake: 0, brakeSide: 0, push: 0, wind: 1, tuck: 0, sink: 0, powder: 0, slip: 0, angle: 0, ahead: 1, charge: 0, off: false, braking: false, grind: false, wasJump: false });
+    Object.assign(this, { lean: 0, air: 0, crouch: .4, crash: 0, edge: 0, edgeV: 0, engage: 0, bite: 0, yawRate: 0, roll: 0, rollV: 0, force: 0, weight: G, load: 0, rebound: 0, spring: 0, turn: null, kick: null, brake: 0, brakeSide: 0, push: 0, wind: 1, tuck: 0, sink: 0, powder: 0, slip: 0, angle: 0, ahead: 1, charge: 0, off: false, braking: false, grind: false, wasJump: false, impact: null, fall: 0 });
+  }
+  /** Falling: he slides and rolls to a stop, still bouncing off whatever is in the way. */
+  tumble(dt) {
+    this.crash -= dt; if (this.crash <= 0) { const s = this.c.nearest(this.pos[0], this.pos[2], -1).i * this.c.step; this.reset(s + 4); return; }
+    const w = this.w, h = w.height(this.pos[0], this.pos[2]), low = this.pos[1] <= h + .05, from = [...this.pos]; this.vel[1] -= G * dt; if (low) { const n = w.normal(this.pos[0], this.pos[2]), vn = V.dot(this.vel, n); if (vn < 0) this.vel = V.sub(this.vel, V.mul(n, vn * 1.2)); this.vel = V.mul(this.vel, Math.exp(-dt * 2.6)); }
+    const v = V.len(this.vel); this.fall += dt * v * .75 * Math.min(1, this.crash); if (low && v > 2 && this.R() < dt * v * 5) this.burst(2); // the body ploughs up snow as it goes
+    this.pos = V.add(this.pos, V.mul(this.vel, dt)); this.pos[1] = Math.max(this.pos[1], w.height(this.pos[0], this.pos[2])); this.collide(from); this.fly(dt);
   }
   /** Player-driven step. */
   step(dt, input) {
-    const w = this.w; if (this.crash > 0) { this.crash -= dt; if (this.crash <= 0) { const s = this.c.nearest(this.pos[0], this.pos[2], -1).i * this.c.step; this.reset(s + 4); } this.vel = V.mul(this.vel, Math.exp(-dt * 4)); this.pos = V.add(this.pos, V.mul(this.vel, dt)); this.pos[1] = w.height(this.pos[0], this.pos[2]); this.fly(dt); return; }
+    const w = this.w; if (this.crash > 0) { this.tumble(dt); return; }
     const h = w.height(this.pos[0], this.pos[2]), n = w.normal(this.pos[0], this.pos[2]), ground = this.pos[1] <= h + .05; let jumped = false;
     this.vel[1] -= G * dt * (ground ? 1 : 1.35);
     if (ground) {
@@ -34,7 +42,7 @@ export class Rider {
       else if (this.wasJump) { this.vel[1] += lerp(4.2, 6.9, this.charge); this.pos[1] += .08; this.charge = 0; jumped = this.popped = true; }
       this.wasJump = input.jump;
     } else this.drift(dt, input);
-    this.pos = V.add(this.pos, V.mul(this.vel, dt)); const h2 = w.height(this.pos[0], this.pos[2]);
+    const from = [...this.pos]; this.pos = V.add(this.pos, V.mul(this.vel, dt)); const h2 = w.height(this.pos[0], this.pos[2]);
     if (this.pos[1] < h2) { if (this.air > .3) this.burst(18 + 50 * clamp(-this.vel[1] / 12, 0, 1)); this.pos[1] = h2; }
     else if (ground && !jumped && !this.grind && !this.launches()) { // legs reach down over small dips, so only a real drop leaves the snow
       this.pos[1] = h2; const m = w.normal(this.pos[0], this.pos[2]), out = V.dot(this.vel, m); if (out > 0) this.vel = V.sub(this.vel, V.mul(m, out));
@@ -42,7 +50,7 @@ export class Rider {
     this.grind = false; for (const q of this.w.rails ?? []) { const ab = V.sub(q.b, q.a), L = V.dot(ab, ab), t = V.dot(V.sub(this.pos, q.a), ab) / L; if (t < 0 || t > 1) continue; const p = V.lerp(q.a, q.b, t), dy = this.pos[1] - p[1]; if (Math.hypot(this.pos[0] - p[0], this.pos[2] - p[2]) < .75 && dy < .35 && dy > -.7 && this.vel[1] < 1.5 && this.pos[1] > h2 + .3) { const d = V.norm(ab), v = V.dot(this.vel, d); if (Math.abs(v) < 4) break; this.pos = p; this.vel = V.mul(d, v); this.grind = true; this.air = 0; if (input.jump) this.wasJump = true; else if (this.wasJump) { this.wasJump = false; this.vel[1] += 5; this.pos[1] += .4; } } }
     const stance = input.jump ? .55 + .45 * this.charge : .3 + .42 * this.load + .5 * Math.max(this.tuck, input.boost ? .9 : 0) + .3 * this.brake - .28 * this.rebound + clamp(this.weight / G - 1, 0, 1) * .25;
     this.crouch = ease(this.crouch, this.air > .05 ? .62 : clamp(stance, .05, 1), 11, dt);
-    this.n = V.norm(V.lerp(this.n, n, Math.min(1, dt * 10))); this.collide(); this.effects(dt, this.air < .05 && !this.grind);
+    this.n = V.norm(V.lerp(this.n, n, Math.min(1, dt * 10))); this.collide(from); this.effects(dt, this.air < .05 && !this.grind);
   }
   /** Will the snow drop away faster than the legs can follow? */
   launches() { const gap = t => this.pos[1] + this.vel[1] * t - G * t * t / 2 - this.w.height(this.pos[0] + this.vel[0] * t, this.pos[2] + this.vel[2] * t); return gap(.1) > .21 && gap(.17) > .24; }
@@ -113,12 +121,34 @@ export class Rider {
     for (const q of KICKERS) { const u = s - q.s + 1.5; if (u > 0 && u < 60 && Math.abs(riderLine(q.s) - q.v) < q.w) { const b = this.c.at(q.s - 1.5), l = V.add(b.p, V.mul(b.side, q.v)), y = this.w.height(l[0], l[2]) + u * .16 - 4.9 * (u / 33) ** 2; if (y > this.pos[1] + .05) { this.air = u / 33; this.pos[1] = y; this.crouch = .95; this.lean *= .4; this.n = [0, 1, 0]; } } }
     if (dt) this.effects(dt, !this.air);
   }
-  /** Tree data lives on the GPU; fetch just the 3x3 tiles around the rider. */
-  collide() {
+  /** Checks trees and everything built along the way from `from`, in steps short enough that nothing is skipped at speed.
+   *  Tree data lives on the GPU; fetch just the 3x3 tiles around the rider. */
+  collide(from = this.pos) {
     const tx = Math.floor((this.pos[0] + WORLD / 2) / TILE), tz = Math.floor((this.pos[2] + WORLD / 2) / TILE), key = tz * TILES + tx;
     if (key !== this.key && !this.busy && tx > 0 && tz > 0 && tx < TILES - 1 && tz < TILES - 1) { this.busy = true; const g = this.w.gpu, S = SLOTS * 8, b = g.buffer(S * 9 + 144, 9), e = g.device.createCommandEncoder(), ids = []; for (let z = -1; z <= 1; z++) for (let x = -1; x <= 1; x++) { const t = key + z * TILES + x; e.copyBufferToBuffer(this.w.trees, t * S, b, ids.length * S, S); e.copyBufferToBuffer(this.w.tiles, t * 16, b, S * 9 + ids.length * 16, 16); ids.push(t); } g.queue.submit([e.finish()]);
       b.mapAsync(1).then(() => { const u = new Uint32Array(b.getMappedRange()), o = []; ids.forEach((t, i) => { const n = u[(S * 9 + i * 16) / 4 + 2]; for (let k = 0; k < n; k++) { const q = i * SLOTS * 2 + k * 2, a = u[q], c = u[q + 1]; o.push([(t % TILES) * TILE - WORLD / 2 + (a & 4095) / 4095 * TILE, Math.floor(t / TILES) * TILE - WORLD / 2 + (a >> 12 & 4095) / 4095 * TILE, (c >> 16 & 255) / 255 * 1.3 + .2, (c & 65535) / 65535 * 3200 - 200]); } }); this.near = o; b.destroy(); this.key = key; this.busy = false; }).catch(() => { this.busy = false; }); }
-    for (const t of this.near ?? []) { const dx = this.pos[0] - t[0], dz = this.pos[2] - t[1]; if (dx * dx + dz * dz < (.35 + .45 * t[2]) ** 2 && this.pos[1] < t[3] + t[2] * 13) { this.crash = 1.1; this.burst(60); return; } }
+    const to = this.pos, n = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[2] - from[2]) / .25));
+    for (let k = 1; k <= n; k++) {
+      const p = V.lerp(from, to, k / n); let hit = false;
+      for (const t of this.near ?? []) { const x = p[0] - t[0], z = p[2] - t[1], r = .1 + .4 * t[2]; if (x * x + z * z > (r + .3) ** 2) continue; const o = { shape: 'pole', kind: 'tree', at: [t[0], t[3], t[1]], r, y0: t[3] - 2, y1: t[3] + t[2] * 13 }, c = touch(o, p, this.vel); if (c) hit = this.strike(o, c, p) || hit; }
+      for (const o of this.w.solids?.near(p[0], p[2]) ?? []) { const c = touch(o, p, this.vel); if (c) hit = this.strike(o, c, p) || hit; }
+      if (hit) { const h = this.w.height(this.pos[0], this.pos[2]); if (this.pos[1] < h) this.pos[1] = h; return; }
+    }
+  }
+  /** One contact. Returns true if it stopped or turned him. Speed straight into it decides between a knock and a fall. */
+  strike(o, { n, depth }, p) {
+    const m = MATERIALS[o.kind], into = -V.dot(this.vel, n), speed = V.len(this.vel);
+    if (o.kind === 'flex') { if ((o.bend ?? 0) < .25 && speed > 1) { this.w.solids.strike(o, this.vel); this.vel = V.mul(this.vel, .96); this.rollV += (this.R() - .5) * 3; this.impact = { kind: 'flex', force: clamp(speed / 20, .2, 1) }; } return false; }
+    this.pos = V.add(p, V.mul(n, depth + .005)); if (into <= 0) return true;
+    const along = V.add(this.vel, V.mul(n, into)), slide = V.len(along); this.vel = V.add(V.mul(along, Math.max(0, 1 - m.rub * into / Math.max(slide, 1))), V.mul(n, into * m.bounce));
+    if (into > .8) this.impact = { kind: o.kind, force: clamp(into / 14, .08, 1) };
+    if (this.crash > 0) return true;
+    if (into > m.limit) { this.crash = 1.3 + Math.min(.9, into * .04); this.fall = 0; this.fallSide = Math.sign(n[0] * -Math.sin(this.yaw) + n[2] * Math.cos(this.yaw)) || 1; this.vel[1] += Math.min(3.2, into * .16); this.grind = false; this.turn = this.kick = null; this.burst(30 + into * 2); }
+    else if (into > .8) { // stays up: knocked off balance, and the board swings to run along it
+      const k = into / m.limit, right = -Math.sin(this.yaw) * n[0] + Math.cos(this.yaw) * n[2]; this.rollV += Math.sign(right || 1) * Math.min(7, 9 * k); this.load = Math.max(this.load, .6 * k); this.burst(4 + 10 * k);
+      let turn = slide > .5 ? wrap(Math.atan2(this.vel[2], this.vel[0]) - this.yaw) : 0; if (Math.abs(turn) > Math.PI / 2) turn = wrap(turn + Math.PI); this.yaw += turn * .5; this.turn = null;
+    }
+    return true;
   }
   puff(x, y, z, vx, vy, vz, r, life, a) { const i = (this.pn < PUFFS ? this.pn++ : this.R() * PUFFS | 0) * 9; this.pf.set([x, y, z, vx, vy, vz, r, life, a], i); }
   /** Snow thrown up in a crown by a landing or a fall. */
@@ -151,9 +181,11 @@ export class Rider {
     const s = { x: this.pos[0], z: this.pos[2], rx: right[0], rz: right[2], w, depth: Math.min(.3, (this.sink * lerp(1.1, .95, P) + .05 * e * (1 - P)) * (1 - .4 * skid * (1 - P)) + .008), berm: Math.min(.16, .012 + .05 * P + (.05 + .05 * P) * Math.max(e, skid) * Math.min(1.5, this.weight / G)), side: -Math.sign(this.edge) * smooth(.08, .4, e), join: !!q };
     this.stamps.push(s); this.lastStamp = s; if (this.stamps.length > STAMPS) { this.stamps.splice(0, 1000); this.stampBase += 1000; }
   }
+  /** Which way his feet-to-head axis points while he falls: over sideways, then rolling, and lying down once he stops. */
+  fallen() { const a = Math.min(1.45, this.fall * 1.6) + Math.max(0, this.fall - .9), done = smooth(.7, .1, this.crash), lie = Math.round((a - 1.45) / Math.PI) * Math.PI + 1.45, t = lerp(a, lie, done) * this.fallSide, r = [-Math.sin(this.yaw), 0, Math.cos(this.yaw)]; return V.norm(V.add(V.mul(r, Math.sin(t)), [0, Math.cos(t), 0])); }
   /** Builds this frame's vertex data for the renderer. */
   mesh() {
-    const o = [], n = this.crash > 0 ? [.6, .5, .6] : this.n, f0 = [Math.cos(this.yaw), 0, Math.sin(this.yaw)], f = V.norm(V.sub(f0, V.mul(n, V.dot(f0, n)))), s0 = V.cross(f, n), tilt = this.lean * .75, u = V.norm(V.add(V.mul(n, Math.cos(tilt)), V.mul(s0, Math.sin(tilt)))), s = V.cross(f, u), c = this.crouch, pos = V.add(this.pos, [0, -Math.min(.09, this.sink * .6), 0]), at = (x, y, z) => V.add(pos, V.add(V.mul(f, x), V.add(V.mul(u, y), V.mul(s, z))));
+    const o = [], n = this.crash > 0 ? this.fallen() : this.n, f0 = [Math.cos(this.yaw), 0, Math.sin(this.yaw)], f = V.norm(V.sub(f0, V.mul(n, V.dot(f0, n)))), s0 = V.cross(f, n), tilt = this.lean * .75, u = V.norm(V.add(V.mul(n, Math.cos(tilt)), V.mul(s0, Math.sin(tilt)))), s = V.cross(f, u), c = this.crouch, pos = V.add(this.pos, [0, this.crash > 0 ? .22 + 1.1 * Math.max(0, -n[1]) : -Math.min(.09, this.sink * .6), 0]), at = (x, y, z) => V.add(pos, V.add(V.mul(f, x), V.add(V.mul(u, y), V.mul(s, z))));
     // The board rolls a little further onto its edge than the body does, and pivots on that edge
     const edge = tilt + (this.crash > 0 ? 0 : this.edge * .22), ub = V.norm(V.add(V.mul(n, Math.cos(edge)), V.mul(s0, Math.sin(edge)))), sb = V.cross(f, ub), lift = Math.abs(Math.sin(edge)) * .13, deck = (x, y, z) => V.add(V.add(pos, V.mul(n, lift)), V.add(V.mul(f, x), V.add(V.mul(ub, y), V.mul(sb, z)))), curl = -tilt * .16;
     const cap = (a, b, ra, rb, col) => { const ax = V.norm(V.sub(b, a)), p = V.norm(V.cross(Math.abs(ax[1]) < .9 ? [0, 1, 0] : [1, 0, 0], ax)), q = V.cross(ax, p), rings = [[a, 0, -1, ra], [a, .75, -.66, ra], [a, 1, 0, ra], [b, 1, 0, rb], [b, .75, .66, rb], [b, 0, 1, rb]], vs = (r, i) => { const t = i / 8 * Math.PI * 2, d = V.add(V.mul(p, Math.cos(t) * r[1]), V.add(V.mul(q, Math.sin(t) * r[1]), V.mul(ax, r[2]))); return [...V.add(r[0], V.mul(d, r[3])), ...d, ...col]; }; for (let k = 0; k < 5; k++) for (let i = 0; i < 8; i++) { const A = vs(rings[k], i), B = vs(rings[k], i + 1), C = vs(rings[k + 1], i), D = vs(rings[k + 1], i + 1); o.push(...A, ...B, ...C, ...B, ...D, ...C); } };

@@ -194,6 +194,8 @@ export class Renderer {
     const tris = (fineCount + coarseCount / 4) * PATCH * PATCH * 2;
     return { vertices: new Float32Array(out.concat(coarse)), fineCount, coarseCount, tris };
   }
+  /** Overwrites part of the props' vertices, for things that move when hit. */
+  moveProps(offset, floats) { this.gpu.queue.writeBuffer(this.fixed.props.b, offset * 4, floats); }
   /** Queues the slices of track not drawn yet, or all of them near the rider when the window moves. Returns null if there is nothing to do. */
   #trackStamps({ stamps, stampBase = 0, rider }) {
     const t = this.track; if (!stamps || !rider) return null;
@@ -252,10 +254,13 @@ export class Renderer {
     if (sb) sb.mapAsync(1).then(() => { const c = new Uint32Array(sb.getMappedRange().slice(0)); sb.unmap(); this.statPool.push(sb); const bins = BINS.map((b, i) => Math.min(c[2 + i], b.cap)); Object.assign(this.stats, { visible: c.subarray(3, 9).reduce((sum, n) => sum + n, c[1]), occluded: c[10], near: c[1], bins, overflow: BINS.some((b, i) => c[2 + i] > b.cap) || c[1] > NEAR_CAP || c[0] > CHUNK_CAP, tris: bins.reduce((s, n, i) => s + n * BINS[i].tris, 0) + tp.tris }); }).catch(() => {});
     this.hasDepth = o.occlusion; this.prevDepthVp = vp; this.prevVp = vpN; this.valid = true; this.frame++;
   }
+  /** Call with the time since the last displayed frame. Tracks how often frames are late, and the average interval. */
+  paced(ms) { if (ms > 250) return; const k = 1 - Math.exp(-ms / 700); this.late = (this.late ?? 0) + ((ms > 20 ? 1 : 0) - (this.late ?? 0)) * k; this.interval = (this.interval ?? ms) + (ms - (this.interval ?? ms)) * k; }
   /**
    * Holds the frame budget by trading clump size (pixels), then resolution, then
    * (in `lite` mode) distant trees and bulbs. Tracks the 85th percentile of recent
    * frames. Everything is measured in time, so slow devices do not react slowly.
+   * GPU times alone never cost pixels: they swell when frames overlap or another app is busy. Frames must really be late.
    */
   #budget(ms, width) {
     this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms;
@@ -269,13 +274,13 @@ export class Renderer {
     // Coarsest acceptable detail and still about to miss 60 fps: give up pixels. Merely being over budget is not enough,
     // because a lightly loaded GPU lowers its clock and its times barely fall with resolution.
     // The further over, the sooner and larger the step.
-    this.hot = this.lod >= coarsest && peak > Math.max(15.5, budget * 1.05) ? (this.hot ?? 0) + dt : 0;
+    this.hot = this.lod >= coarsest && peak > Math.max(15.5, budget * 1.05) && this.late > .2 ? (this.hot ?? 0) + dt : 0;
     if (this.hot > (peak > 25 ? 500 : mobile ? 1000 : 1500)) {
-      this.hot = 0; h.length = 0; if ((this.calm ?? 1e9) < 6700) this.patience = Math.min((this.patience ?? 5000) * 2, 80000); this.calm = 0;
-      if (this.onOverload?.(clamp(Math.sqrt(14 / peak), .6, .87)) === false) this.lite = true;
+      this.hot = 0; h.length = 0; if (this.raised && this.calm < 6700) this.patience = Math.min((this.patience ?? 3000) * 2, 12000); this.raised = false; this.calm = 0;
+      if (this.onOverload?.(clamp(Math.sqrt(14 / peak), .7, .9), this.interval > 23) === false) this.lite = true;
     }
     // Comfortable for a while: ask for quality back, waiting longer each time a raise did not hold
-    else if ((this.calm = (this.calm ?? 0) + dt) > (this.patience ?? 5000) && peak < Math.max(14, budget)) { this.calm = 0; h.length = 0; if (this.lite && this.lod < 6.5) this.lite = false; else if (!this.lite) this.onHeadroom?.(); }
+    else if ((this.calm = (this.calm ?? 0) + dt) > (this.raised ? 3000 : this.patience ?? 3000) && (peak < Math.max(14, budget) || this.late < .02)) { if (this.raised) this.patience = 3000; this.calm = 0; h.length = 0; if (this.lod < 6.5) this.lite = false; if (!this.lite) this.raised = !!this.onHeadroom?.(clamp(Math.sqrt(budget / peak), 1.15, 1.6)); }
   }
 }
 const dynBuf = (g, n) => g.buffer(n, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);

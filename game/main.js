@@ -37,12 +37,13 @@ async function boot() {
   const info = gpu.adapter.info ?? {};
   if (!manual && !qs.has('fixed') && (info.isFallbackAdapter || /intel/i.test(info.vendor ?? '') || !gpu.timer.on)) resize(Math.max(minLines, Math.min(maxLines, 720 * Math.sqrt(16 / 9 / aspect))));
   // Returns false once there are no more pixels to give up.
-  R.onOverload = (scale = .87) => {
-    const floor = R.lite ? Math.min(minLines, even(minLines * .75)) : minLines;
+  // A few late frames may cost a quarter of the lines at most. Only a truly slow GPU goes lower.
+  R.onOverload = (scale = .87, severe = false) => {
+    const floor = !severe ? Math.max(minLines, even(maxLines * .75)) : R.lite ? Math.min(minLines, even(minLines * .75)) : minLines;
     if (R.h <= floor) return false;
     resize(Math.max(floor, R.h * scale));
   };
-  R.onHeadroom = () => { if (R.h < maxLines) resize(Math.min(maxLines, R.h / .87)); };
+  R.onHeadroom = (scale = 1.15) => { if (R.h >= maxLines) return false; resize(R.h * scale > maxLines * .94 ? maxLines : R.h * scale); return true; };
   R.lights = lights && manual ? 1 : 0; // otherwise fades in once the bulbs have compiled
   const setLights = on => { lights = on; $('lights').setAttribute('aria-pressed', on); };
   $('lights').onclick = e => { setLights(!lights); e.currentTarget.blur(); }; setLights(lights);
@@ -62,6 +63,7 @@ async function boot() {
     let cam; if (mode === 'cine') { if (!paused) t += dt; if (t >= CINE.length) { t = 0; cut = true; rider.trail.length = 0; } rider.follow(CINE.s0 + CINE.speed * t, paused ? 0 : dt); cam = cinematic(t, course, world); }
     else if (mode === 'ride') { const i = { x: clamp(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + touch.x, -1, 1), tuck: k('KeyW', 'ArrowUp'), brake: k('KeyS', 'ArrowDown'), boost: k('ShiftLeft', 'ShiftRight'), jump: k('Space') || touch.jump }; const n = Math.max(1, Math.ceil(dt * 120)); for (let j = 0; j < n; j++) rider.step(dt / n, i); cam = chase.update(dt, rider, world); if (rider.hint > course.points.length - 60) { rider.reset(RIDE_START); cut = true; } }
     else { cam = fly.update(dt, { x: k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), y: k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'), lift: k('KeyE') - k('KeyQ'), fast: k('ShiftLeft', 'ShiftRight'), mx: inp.mx, my: inp.my }, world); }
+    world.solids.update(dt, (at, v) => R.moveProps(at, v));
     inp.mx = inp.my = 0; cam.time = performance.now() / 1000; cam.cut = cut; cut = false; sound.update(dt, { cam, mode, rider, moving: mode === 'ride' || (mode === 'cine' && !paused), evening: R.lights > .5 }); cam.shutterScale = dt > 0 ? clamp(1 / 60 / dt, .3, 2) : 0; lastCam = cam; R.render(cam, rider.mesh());
   };
   const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n ?? 0); let fps = 0, hudT = 0;
@@ -69,6 +71,6 @@ async function boot() {
   setMode(mode); t = num('t', 0); $('ui').hidden = !hud; $('load').remove();
   window.engine = { gpu, world, R, course, rider, fly, sound, ready: true, bootMs: performance.now() - T0, get mode() { return mode; }, setT: v => { t = v; cut = true; }, tick, setMode, keys, lookAt: (cam) => { cam.cut = cut; cut = false; lastCam = cam; R.render(cam, rider.mesh()); } };
   if (manual) return;
-  const loop = now => { requestAnimationFrame(loop); if (gpu.lost) return; const raw = (now - last) / 1000; last = now; if (raw > 0 && raw < 1) fps += (1 / raw - fps) * .05; tick(clamp(raw, .001, .05)); if (hud && now - hudT > 250) { hudT = now; paint(); } }; requestAnimationFrame(n => { last = n - 16; loop(n); });
+  const loop = now => { requestAnimationFrame(loop); if (gpu.lost) return; const raw = (now - last) / 1000; last = now; R.paced(raw * 1000); if (raw > 0 && raw < 1) fps += (1 / raw - fps) * .05; tick(clamp(raw, .001, .05)); if (hud && now - hudT > 250) { hudT = now; paint(); } }; requestAnimationFrame(n => { last = n - 16; loop(n); });
 }
 boot().catch(e => { console.error(e); const l = $('load'); if (l) l.dataset.failed = 1, l.innerHTML = `<p></p>`, l.firstElementChild.textContent = e.message; });

@@ -77,7 +77,7 @@ URL options:
 4. 🖌️ **Drawing.** Seven indirect draw calls cover every tree.
 5. 🎄 **Lights.** Bulbs reuse the visible-tree lists, so hidden trees cost nothing. Five more indirect draws hang up to 160 bulbs on each nearby tree, at the tips of branches that every detail level keeps. Trees drawn as silhouettes light up in their own fragment shader. The bulbs glow but do not light other objects.
 6. 🌅 **Shadows.** Three cached levels follow the camera and refresh a slice at a time. A fourth map covers the whole world and is baked once.
-7. 🏂 **Board.** Steering tips the board onto its edge. The sidecut and edge angle set the turn radius, and the snow sets how much force the edge can hold before it skids. Holding a turn tightens it, and releasing a clean one gives back some speed.
+7. 🏂 **Board.** Steering tips the board onto its edge. The sidecut and edge angle set the turn radius, and the snow sets how much force the edge can hold before it skids. Holding a turn tightens it, and releasing a clean one gives back some speed. Trees, rocks, posts, cabins and rails are solid: a graze knocks him, a direct hit throws him. Nets catch him, and gates bend and spring back.
 8. ❄️ **Snow.** The board presses its track into a height map around the rider, 2.5 cm per texel. The terrain shader gives it depth and shadow. Carving cuts a slot, skidding scrapes a wide band, and powder takes a deep trench.
 9. 🔊 **Sound.** Everything is synthesised in the browser, with no audio files: wind, trees, birds, the edge on snow, landings and falls.
 10. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
@@ -88,13 +88,13 @@ Desktop rendering gradually thins trees below 2.3 pixels of estimated height. Th
 
 On touch devices, the renderer uses a smaller shadow map and terrain grid, draws fewer distant trees with subpixel crowns, and reduces branch detail as the short edge drops toward 540 pixels.
 
-A controller watches GPU time and adjusts clump size to stay inside the budget. If the GPU is still about to miss 60 fps, it lowers the resolution, and raises it again once there is room. If the lowest resolution is still too slow, it also thins distant trees and bulbs. Browsers without GPU timestamps are timed by how long each frame takes to complete, and they start at a lower resolution, as do Intel and software GPUs.
+A controller watches GPU time and adjusts clump size to stay inside the budget. If frames are still arriving late, it lowers the resolution by up to a quarter, or further on a GPU that cannot hold about 45 fps, and raises it again within seconds once there is room. High GPU times alone never lower it. If the lowest resolution is still too slow, it also thins distant trees and bulbs. Browsers without GPU timestamps are timed by how long each frame takes to complete, and they start at a lower resolution, as do Intel and software GPUs.
 
 ## 📁 Layout
 
 ```
 engine/   renderer, culling, tree and world generation, shaders
-game/     course, features, rider, sound, cameras and UI
+game/     course, features, solid objects, rider, sound, cameras and UI
 tools/    dev server, benchmark, checks, screenshots
 ```
 
@@ -108,6 +108,7 @@ npm run bench -- --json=flight.json # save frame samples and compositor event ti
 node tools/stability.mjs           # measure shimmer at three stationary cameras
 node tools/verify.mjs all          # occlusion, riding, course memory and GPU timing
 node tools/ride.mjs                # board physics, with pictures of the track it leaves
+node tools/hits.mjs                # rides into every solid object at two speeds
 node tools/sound.mjs               # each mode's sound rendered to WAV, with level checks
 node tools/mobile.mjs              # wide phone view at 540p, timed on the host GPU
 node tools/recover.mjs             # resolution climbs back after an overload
