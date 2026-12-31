@@ -1,0 +1,98 @@
+import { wgslConfig } from '../config.js';
+export const viewWGSL = wgslConfig + /* wgsl */`
+struct View { vp: mat4x4f, prevVp: mat4x4f, planes: array<vec4f,4>, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, lod: vec4f, range: vec4u, hzb: vec4f }
+struct Tree { p: vec3f, s: f32, rot: f32, v: u32, tint: f32 }
+fn tileOrigin(t: u32) -> vec2f { return vec2f(f32(t%TILES),f32(t/TILES))*TILE-HALF; }
+fn unpackTree(i: u32, d: vec2u) -> Tree { let o=tileOrigin(i/SLOTS); let l=vec2f(f32(d.x&4095u),f32((d.x>>12u)&4095u))/4095.*TILE;
+  return Tree(vec3f(o.x+l.x,f32(d.y&65535u)/65535.*3200.-200.,o.y+l.y), f32((d.y>>16u)&255u)/255.*1.3+.2, f32(d.y>>24u)/255.*6.2831853,(d.x>>24u)&3u,f32(d.x>>26u)/63.); }
+// Clumps wanted for a tree: keeps projected clump area constant, independent of distance
+fn treePx(V: View, t: Tree) -> f32 { let d=select(distance(V.eye.xyz,t.p+vec3f(0.,t.s*TREE_H*.5,0.)),1.,V.eye.w>.5); return t.s*TREE_H*V.lod.x/max(d,2.); }
+// Far half of a crown is hidden behind the near half, so it gets a coarser cut of the same data
+fn facing(V: View, t: Tree, c: vec3f) -> f32 { let o=c.xz/max(length(c.xz),.05); let w=vec2f(cos(t.rot)*o.x-sin(t.rot)*o.y,sin(t.rot)*o.x+cos(t.rot)*o.y); let e=normalize(select(V.eye.xz-t.p.xz,-V.fwd.xz,V.eye.w>.5)); return mix(.34,1.,smoothstep(-.45,.15,dot(w,e))); }
+fn wanted(px: f32, tgt: f32) -> f32 { return min(1.44*px*px/(tgt*tgt),f32(FULL)); }
+`;
+export const cullWGSL = viewWGSL + /* wgsl */`
+struct Tile { lo: f32, hi: f32, count: u32, first: u32 }
+@group(0) @binding(0) var<uniform> V: View;
+@group(0) @binding(1) var<storage,read> tiles: array<Tile>;
+@group(0) @binding(2) var<storage,read> trees: array<vec2u>;
+@group(0) @binding(3) var<storage,read_write> chunks: array<u32>;
+@group(0) @binding(4) var<storage,read_write> cnt: array<atomic<u32>,16>;   // 0 chunks, 1 near trees, 2..8 bins, 9 visible, 10 occluded
+@group(0) @binding(5) var<storage,read_write> list: array<u32>;
+@group(0) @binding(6) var<storage,read_write> nearT: array<u32>;
+@group(0) @binding(7) var<storage,read> bounds: array<vec4f>;
+@group(0) @binding(8) var hzb: texture_2d<f32>;
+
+fn inFrustum(c: vec3f, r: f32) -> bool { for(var i=0;i<4;i++){ if(dot(V.planes[i].xyz,c)+V.planes[i].w<-r){return false;} } return V.eye.w>.5 || dot(c-V.eye.xyz,V.fwd.xyz)>-r; }
+// Conservative box test against last frame's depth pyramid (static world, so only parallax can lag, by one frame)
+fn occluded(lo: vec3f, hi: vec3f) -> bool {
+  if(V.lod.z<.5){return false;}
+  var a=vec2f(1e9); var b=vec2f(-1e9); var w=1e9;
+  for(var i=0u;i<8u;i++){ let p=select(lo,hi,vec3<bool>((i&1u)>0u,(i&2u)>0u,(i&4u)>0u)); let c=V.prevVp*vec4f(p,1.); if(c.w<V.lod.w*2.){return false;} let q=c.xy/c.w; a=min(a,q); b=max(b,q); w=min(w,c.w); }
+  if(any(b<vec2f(-1.))||any(a>vec2f(1.))){return false;}
+  let u0=clamp(vec2f(a.x,-b.y)*.5+.5,vec2f(0.),vec2f(.9999))*V.hzb.xy; let u1=clamp(vec2f(b.x,-a.y)*.5+.5,vec2f(0.),vec2f(.9999))*V.hzb.xy;
+  let e=max(u1.x-u0.x,u1.y-u0.y); let l=i32(clamp(ceil(log2(max(e,1.))),0.,V.hzb.z-1.)); let c0=vec2i(u0)>>vec2u(u32(l)); let c1=vec2i(u1)>>vec2u(u32(l));
+  let z=min(min(textureLoad(hzb,c0,l).x,textureLoad(hzb,c1,l).x),min(textureLoad(hzb,vec2i(c0.x,c1.y),l).x,textureLoad(hzb,vec2i(c1.x,c0.y),l).x));
+  return V.lod.w/w<z;
+}
+@compute @workgroup_size(64) fn cullTiles(@builtin(global_invocation_id) id: vec3u) {
+  let t=id.x+V.range.x; if(t>=V.range.y){return;} let k=tiles[t]; if(k.count==0u){return;}
+  let o=tileOrigin(t); let lo=vec3f(o.x-3.,k.lo,o.y-3.); let hi=vec3f(o.x+TILE+3.,k.hi,o.y+TILE+3.); let c=(lo+hi)*.5; let e=(hi-lo)*.5;
+  for(var i=0;i<4;i++){ let p=V.planes[i]; if(dot(p.xyz,c)+p.w<-dot(abs(p.xyz),e)){return;} }
+  if(V.eye.w<.5){ if(dot(c-V.eye.xyz,V.fwd.xyz)<-dot(abs(V.fwd.xyz),e)){return;} if(occluded(lo,hi)){atomicAdd(&cnt[10],k.count); return;} }
+  let n=(k.count+127u)/128u; let at=atomicAdd(&cnt[0],n); for(var i=0u;i<n;i++){ if(at+i<CHUNK_CAP){chunks[at+i]=t*4u+i;} }
+}
+fn push(b: u32, x: u32) { let at=atomicAdd(&cnt[2u+b],1u); if(at<BIN_CAP[b]){list[BIN_OFF[b]+at]=x;} }
+@compute @workgroup_size(128) fn cullTrees(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let ch=chunks[wg.x]; let t=ch>>2u; let k=(ch&3u)*128u+li; if(k>=tiles[t].count){return;}
+  let i=t*SLOTS+k; let tr=unpackTree(i,trees[i]); let h=tr.s*TREE_H; let c=tr.p+vec3f(0.,h*.5,0.);
+  if(!inFrustum(c,h*.56)){return;}
+  let r=tr.s*2.5; if(occluded(tr.p+vec3f(-r,.3,-r),tr.p+vec3f(r,h,r))){atomicAdd(&cnt[10],1u); return;}
+  atomicAdd(&cnt[9],1u);
+  let px=treePx(V,tr); let N=wanted(px,V.lod.y);
+  if(N>f32(MID)){ let at=atomicAdd(&cnt[1],1u); if(at<NEAR_CAP){nearT[at]=i;} return; }
+  if(N>256.){push(1u,i);} else if(N>128.){push(2u,i);} else if(N>64.){push(3u,i);} else if(N>34.){push(4u,i);} else if(px>V.lod.y*2.6){push(5u,i);} else {push(6u,i);}
+}
+@compute @workgroup_size(128) fn cullNear(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let i=nearT[wg.x]; let tr=unpackTree(i,trees[i]); let N=wanted(treePx(V,tr),V.lod.y); let lvl=li%LEVELS; let sec=li/LEVELS; let b=bounds[tr.v*SECTIONS+sec];
+  if(f32(lvl*CLUSTER)>=max(N*facing(V,tr,b.xyz),f32(MID))/f32(SECTIONS)){return;} let cs=vec2f(cos(tr.rot),sin(tr.rot)); let c=tr.p+tr.s*vec3f(cs.x*b.x-cs.y*b.z,b.y,cs.y*b.x+cs.x*b.z); let r=b.w*tr.s;
+  if(!inFrustum(c,r)){return;} if(occluded(c-r*.8,c+r*.8)){return;}
+  push(0u,i|(li<<24u));
+}`;
+export const argsWGSL = wgslConfig + /* wgsl */`
+@group(0) @binding(0) var<storage,read> cnt: array<u32,16>; @group(0) @binding(1) var<storage,read_write> args: array<u32>;
+@compute @workgroup_size(1) fn argsTrees() { args[0]=min(cnt[0],CHUNK_CAP); args[1]=1u; args[2]=1u; }
+@compute @workgroup_size(1) fn argsNear() { args[4]=min(cnt[1],NEAR_CAP); args[5]=1u; args[6]=1u; }
+const IDX=array<u32,7>(384u,3072u,1536u,768u,384u,480u,192u);
+@compute @workgroup_size(1) fn argsDraw() { for(var b=0u;b<7u;b++){ let o=8u+b*5u; args[o]=IDX[b]; args[o+1u]=(min(cnt[2u+b],BIN_CAP[b])+BIN_BATCH[b]-1u)/BIN_BATCH[b]; args[o+2u]=0u; args[o+3u]=0u; args[o+4u]=0u; } }`;
+export const hzbWGSL = /* wgsl */`
+@group(0) @binding(0) var depth: texture_depth_2d; @group(0) @binding(1) var dst: texture_storage_2d<r32float,write>;
+@compute @workgroup_size(8,8) fn hzbFirst(@builtin(global_invocation_id) id: vec3u) { let d=textureDimensions(dst); if(any(id.xy>=d)){return;} let s=vec2f(textureDimensions(depth)); let a=vec2i(floor(vec2f(id.xy)/vec2f(d)*s)); let b=min(vec2i(ceil(vec2f(id.xy+1u)/vec2f(d)*s)),vec2i(s)); var z=1.; for(var y=a.y;y<b.y;y++){for(var x=a.x;x<b.x;x++){z=min(z,textureLoad(depth,vec2i(x,y),0));}} textureStore(dst,id.xy,vec4f(z)); }
+@group(0) @binding(0) var src: texture_2d<f32>;
+@compute @workgroup_size(8,8) fn hzbNext(@builtin(global_invocation_id) id: vec3u) { let m=vec2i(textureDimensions(src))-1; let c=vec2i(id.xy)*2; let z=min(min(textureLoad(src,min(c,m),0).x,textureLoad(src,min(c+vec2i(1,0),m),0).x),min(textureLoad(src,min(c+vec2i(0,1),m),0).x,textureLoad(src,min(c+vec2i(1,1),m),0).x)); textureStore(dst,id.xy,vec4f(z)); }`;
+
+/** Per-frame uniforms, sky, fog and shadow lookups shared by every scene shader. */
+export const frameWGSL = /* wgsl */`
+struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, res: vec4f, misc: vec4f, casc: array<vec4f,4>, lr: vec4f, lu: vec4f, rider: vec4f, mb: vec4f }
+@group(0) @binding(0) var<uniform> F: Frame;
+@group(0) @binding(1) var hT: texture_2d<f32>; @group(0) @binding(2) var nT: texture_2d<f32>; @group(0) @binding(3) var mT: texture_2d<f32>; @group(0) @binding(4) var noiseT: texture_2d<f32>;
+@group(0) @binding(5) var smp: sampler; @group(0) @binding(6) var smpC: sampler_comparison; @group(0) @binding(7) var shT: texture_depth_2d_array; @group(0) @binding(8) var shW: texture_depth_2d;
+const SUNC=vec3f(2.25,1.50,1.13); const SKYC=vec3f(.080,.108,.228); const BOUNCE=vec3f(.10,.085,.10);
+const NEEDLE=vec3f(.021,.025,.020); const SNOW=vec3f(.86,.85,.86);
+fn skyColor(d: vec3f) -> vec3f { let s=normalize(SUN.xz); let hz=normalize(d.xz+vec2f(1e-5)); let a=saturate(dot(hz,s)*.5+.5); let y=max(d.y,0.);
+  let horizon=mix(vec3f(.49,.31,.31),vec3f(.86,.47,.25),pow(a,2.8)); let top=mix(vec3f(.33,.24,.29),vec3f(.45,.255,.265),a*a); var c=mix(horizon,top,1.-exp(-y*3.4));
+  let g=max(dot(d,SUN),0.); c+=vec3f(1.,.52,.24)*(pow(g,8.)*.08+pow(g,90.)*.16); return c; }
+fn fogged(c: vec3f, p: vec3f) -> vec3f { let v=p-F.eye.xyz; let l=length(v); let d=v/l; let low=exp(-max(p.y-250.,0.)/420.); let g=pow(max(dot(normalize(d.xz),normalize(SUN.xz)),0.),4.);
+  let k=1.-exp(-l*(.000030+.000045*low+.00003*g*low)); let f=skyColor(vec3f(d.x,.02,d.z))*mix(vec3f(.50,.62,.98),vec3f(.92,.84,.80),g); return mix(c,f,k); }
+fn layerOf(i: i32) -> i32 { return i32(select(select(F.lu.w,F.lr.w,i==1),F.eye.w,i==0)); }
+fn lightUV(p: vec3f) -> vec3f { return vec3f(dot(p,F.lr.xyz),dot(p,F.lu.xyz),dot(p,SUN)); }
+fn shadow1(p: vec3f, bias: f32) -> f32 { let l=lightUV(p);
+  for(var i=0;i<3;i++){ let c=F.casc[i]; let q=(l.xy-c.xy)/(c.z*vec2f(1.,c.w)); if(max(abs(q.x),abs(q.y))<.985){ return textureSampleCompareLevel(shT,smpC,vec2f(q.x,-q.y)*.5+.5,layerOf(i),(l.z+bias*(1.+f32(i)*.9))/20000.+.5); } }
+  let c=F.casc[3]; let q=(l.xy-c.xy)/(c.z*vec2f(1.,c.w)); return textureSampleCompareLevel(shW,smpC,vec2f(q.x,-q.y)*.5+.5,(l.z+3.)/20000.+.5); }
+fn ign(p: vec2f) -> f32 { return fract(52.9829189*fract(dot(p+5.588238*(F.misc.y%64.),vec2f(.06711056,.00583715)))); }
+fn shadowSoft(p: vec3f, px: vec2f) -> f32 { let l=lightUV(p); var i=0; var q=vec2f(0); for(;i<3;i++){ let c=F.casc[i]; q=(l.xy-c.xy)/(c.z*vec2f(1.,c.w)); if(max(abs(q.x),abs(q.y))<.97){break;} }
+  let c=F.casc[min(i,3)]; if(i==3){q=(l.xy-c.xy)/(c.z*vec2f(1.,c.w));} let uv=vec2f(q.x,-q.y)*.5+.5; let z=(l.z+.12)/20000.+.5; let r=array<f32,4>(.22,.30,.75,2.2)[i]/(2.*c.z); let a=ign(px)*6.2831; var s=0.;
+  for(var k=0;k<6;k++){ let an=a+f32(k)*2.39996; let o=vec2f(cos(an),sin(an)/c.w)*sqrt((f32(k)+.5)/6.)*r; if(i<3){s+=textureSampleCompareLevel(shT,smpC,uv+o,layerOf(i),z);}else{s+=textureSampleCompareLevel(shW,smpC,uv+o,z);} } return s/6.; }
+fn terrainSun(p: vec2f) -> f32 { return textureSampleLevel(mT,smp,(p+HALF)/WORLD+.5/f32(HRES),0.).w; }
+struct FOut { @location(0) c: vec4f }
+`;

@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lulzx-trees",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "trees.lulzx.com", "custom_domain": true }],
+  "assets": { "directory": "./dist" }
+}

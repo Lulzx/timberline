@@ -1,0 +1,4 @@
+{ "name": "timberline", "version": "0.1.0", "private": true, "type": "module",
+  "description": "WebGPU engine: 5M+ tree forest, GPU-driven, 11 ms frame budget",
+  "scripts": { "start": "node tools/serve.mjs", "bench": "node tools/bench.mjs", "shots": "node tools/shots.mjs", "build": "node tools/build.mjs", "deploy": "node tools/build.mjs && npx wrangler deploy" },
+  "devDependencies": { "playwright-core": "^1.50.0" } }

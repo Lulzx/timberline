@@ -1,0 +1,7 @@
+/** Close-up tree stills + GPU cost: node tools/close.mjs outDir */
+import { open } from './browser.mjs'; const out = process.argv[2]; const { page, close } = await open('manual&nohud');
+for (const [n, dist, up] of [['a', 9, 3], ['b', 22, 9], ['c', 45, 14]]) {
+  const ms = await page.evaluate(async ([dist, up]) => { const e = engine, r = e.rider, a = e.course.at(3650 + 33 * 14); r.pos = [...a.p]; r.trail.length = 0; r.key = null; for (let k = 0; k < 60 && !(r.near?.length && r.key); k++) { r.collide(); await new Promise(q => setTimeout(q, 5)); } r.crash = 0; r.puffs = [];
+    const S = [.46, -.89], ts = r.near.filter(t => t[2] > .9 && t[2] < 1.3).map(t => ({ t, d: Math.hypot(t[0] - a.p[0], t[1] - a.p[2]), s: (t[0] - a.p[0]) * a.side[0] + (t[1] - a.p[2]) * a.side[2] })).filter(o => o.s * (a.side[0] * S[0] + a.side[2] * S[1]) < 0).sort((x, y) => x.d - y.d); const t = ts[0].t, v = [a.p[0] - t[0], a.p[2] - t[1]], l = Math.hypot(...v), eye = [t[0] + v[0] / l * dist, 0, t[1] + v[1] / l * dist]; eye[1] = e.world.height(eye[0], eye[2]) + up; const tg = [t[0], t[3] + 7 * t[2], t[1]], f = [0, 1, 2].map(i => tg[i] - eye[i]), fl = Math.hypot(...f), g = [];
+    e.R.onGpu = m => g.push(m); for (let i = 0; i < 40; i++) { e.lookAt({ eye, fwd: f.map(x => x / fl), fov: 1.05, shutterScale: 0 }); await e.gpu.queue.onSubmittedWorkDone(); } await new Promise(q => setTimeout(q, 50)); return g.slice(-20).sort((x, y) => x - y)[10]; }, [dist, up]); await page.screenshot({ path: `${out}/t${n}.png` }); console.log(n, ms?.toFixed(2), 'ms'); }
+await close();
