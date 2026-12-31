@@ -13,7 +13,7 @@ const { page, close } = await open('manual&nohud&res=360', { w: 640, h: 360 });
 for (const name of names) {
   const r = await page.evaluate(async ({ mode, t = 0, seconds, steer, keys = [], lights }) => {
     const { sound, rider, course, gpu, world, R } = engine, ctx = new OfflineAudioContext(2, seconds * 48000, 48000), FPS = 60;
-    engine.setMode(mode); engine.setT(t); engine.keys.clear(); R.lights = lights ? 1 : 0; Object.assign(sound, { was: null, trees: undefined, speed: 0, next: { bird: 2, creak: 6, slough: 9 } });
+    engine.setMode(mode); engine.setT(t); engine.keys.clear(); R.lights = lights ? 1 : 0; Object.assign(sound, { was: null, trees: undefined, speed: 0, next: { bird: 2, slough: 9 } });
     if (mode === 'fly') { const p = course.at(4000), at = [-1, 1].flatMap(s => [60, 90, 120].map(d => [p.p[0] + p.side[0] * d * s, p.p[2] + p.side[2] * d * s])).sort((a, b) => sound.forest(...b) - sound.forest(...a))[0]; engine.fly.eye = [at[0], world.height(...at) + 3, at[1]]; }
     await sound.attach(ctx); let i = 0, top = 0, crashes = 0, was = 0;
     const frame = async () => {
