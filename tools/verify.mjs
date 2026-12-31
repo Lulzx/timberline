@@ -15,4 +15,35 @@ if (ride) { const f = await page.evaluate(async () => { const { KICKERS, RAILS }
   for (const k of KICKERS) { put(k.s - k.L - 4, k.v, 17, 0); let air = 0; for (let i = 0; i < 180; i++) { r.step(1 / 60, idle); air = Math.max(air, r.air); } o.kickers.push(+air.toFixed(2)); }
   w.rails.forEach((q, i) => { const d = q.b.map((v, j) => v - q.a[j]), L = Math.hypot(...d); put(RAILS[i].s, RAILS[i].v, 14, 0); r.pos = q.a.map((v, j) => v + d[j] * .04); r.vel = d.map(v => v / L * 14); r.yaw = Math.atan2(d[2], d[0]); let n = 0; for (let j = 0; j < 180; j++) { r.step(1 / 60, idle); n += r.grind ? 1 : 0; } o.rails.push(+(n / 60 * 14 / L).toFixed(2)); }); return o; });
   ok('kickers', f.kickers.every(a => a > .35), 'air s ' + f.kickers.join(' ')); ok('rails', f.rails.every(a => a > .6), 'fraction ground ' + f.rails.join(' ')); }
-if (ride) await page.evaluate(async () => { engine.setMode('cine'); engine.setMode('ride'); engine.keys.add('KeyD'); for (let i = 0; i < 150; i++) { if (i === 40) { engine.keys.clear(); engine.keys.add('KeyA'); } if (i === 100) engine.keys.clear(); engine.tick(1 / 60); await engine.gpu.queue.onSubmittedWorkDone(); } }); if (ride) await page.screenshot({ path: shot }); await close(); process.exit(bad ? 1 : 0);
+if (ride) await page.evaluate(async () => { engine.setMode('cine'); engine.setMode('ride'); engine.keys.add('KeyD'); for (let i = 0; i < 150; i++) { if (i === 40) { engine.keys.clear(); engine.keys.add('KeyA'); } if (i === 100) engine.keys.clear(); engine.tick(1 / 60); await engine.gpu.queue.onSubmittedWorkDone(); } }); if (ride) await page.screenshot({ path: shot });
+if (part === 'all') {
+  // Submit different sizes before any timestamp callback can run. A timer
+  // that reads mutable renderer state on completion will report the last size.
+  const check = await page.evaluate(async () => {
+    const { R, gpu, world } = engine, samples = [];
+    await gpu.queue.onSubmittedWorkDone();
+    const first = R.frame;
+    const views = [[1280, 720, 4], [960, 540, 6], [1280, 720, 5]];
+    R.onGpu = (ms, data) => { samples[data.frame - first] = data; };
+    for (const [w, h, lod] of views) {
+      gpu.canvas.width = w;
+      gpu.canvas.height = h;
+      R.resize(w, h);
+      R.lod = lod;
+      engine.setT(2);
+      engine.tick(1 / 60);
+    }
+    await gpu.queue.onSubmittedWorkDone();
+    R.onGpu = null;
+    const tagged = views.every(([w, h, lod], i) => {
+      const s = samples[i];
+      return s?.width === w && s.height === h && s.lod === lod &&
+        s.terrainTris > 0 && s.passes.bloom > 0 && s.passes.final > 0;
+    });
+    return { tagged, timer: gpu.timer.on, bytes: world.trackBytes, format: world.heightTex.format, errors: gpu.errors };
+  });
+  ok('compact course data', check.bytes > 0 && check.bytes < 32 * 1024 * 1024 && check.format === 'r32float', check.bytes);
+  if (check.timer) ok('GPU samples match submitted frames', check.tagged, check.tagged);
+  ok('resize GPU errors', !check.errors.length, check.errors);
+}
+await close(); process.exit(bad ? 1 : 0);

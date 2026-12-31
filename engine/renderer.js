@@ -7,7 +7,7 @@ import { depthWGSL, treeWGSL, terrainWGSL, actorWGSL, postWGSL } from './shaders
 const NEARZ = .3, HDR = 'rgba16float';
 const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
 /** Cached shadow clipmap: each level redraws only when the camera has moved `slack` of its radius. */
-const CASCADES = [{ r: 42, tgt: 3.4, slices: 1 }, { r: 170, tgt: 3.2, slices: 4 }, { r: 650, tgt: 5, slices: 10 }];
+const CASCADES = [{ r: 42, tgt: 3.4, slices: 1, slack: .12 }, { r: 170, tgt: 3.2, slices: 4, slack: .16 }, { r: 650, tgt: 5, slices: 10, slack: .21 }];
 
 export class Renderer {
   static async create(gpu, world, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, world, frame: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .32, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(); return r; }
@@ -54,14 +54,23 @@ export class Renderer {
     set('actor', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fAct', targets: [{ format: HDR }] }, depthStencil: ds() }));
     set('trail', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fTrail', targets: [{ format: HDR, blend }] }, depthStencil: ds({ depthWriteEnabled: false }) }));
     set('puff', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vPuff', buffers: [{ arrayStride: 20, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32' }] }] }, fragment: { module: mod.act, entryPoint: 'fPuff', targets: [{ format: HDR, blend }] }, primitive: { topology: 'triangle-strip' }, depthStencil: ds({ depthWriteEnabled: false }) }));
+    // Bloom is nonnegative and has no stored alpha. Blend using the shader's source alpha.
+    this.bloomFormat = device.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : HDR;
     const post = (entryPoint, format, blend) => rp({ layout: pl(L.post), vertex: { module: mod.post, entryPoint: 'vs' }, fragment: { module: mod.post, entryPoint, targets: [{ format, blend }] } });
-    set('taa', post('taa', HDR)); set('down', post('down', HDR)); set('up', post('upb', HDR, { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: {} })); set('final', post('final_', gpu.format));
+    set('taa', post('taa', HDR)); set('down', post('down', this.bloomFormat)); set('up', post('upb', this.bloomFormat, { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: {} })); set('final', post('final_', gpu.format));
     await Promise.all(jobs);
     // --- geometry
     const pat = (n, vpc, tris) => { const o = new Uint16Array(n * tris.length); for (let i = 0; i < n; i++) tris.forEach((t, k) => o[i * tris.length + k] = i * vpc + t); return gpu.bufferFrom(o, S.INDEX); };
     const c4 = pat(CLUSTER, 6, [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]), c2 = pat(MID, 4, [0, 1, 2, 1, 3, 2]); this.ib = [c4, c2, c2, c2, c2, pat(32, 7, [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6]), pat(64, 3, [0, 1, 2])];
-    const g = new Float32Array((PATCH + 1) ** 2 * 2), gi = new Uint16Array(PATCH * PATCH * 6); let q = 0; for (let z = 0; z <= PATCH; z++) for (let x = 0; x <= PATCH; x++) g.set([x, z], (z * (PATCH + 1) + x) * 2);
-    for (let z = 0; z < PATCH; z++) for (let x = 0; x < PATCH; x++) { const a = z * (PATCH + 1) + x, b = a + PATCH + 1; gi.set([a, a + 1, b, a + 1, b + 1, b], q); q += 6; }
+    const g = new Float32Array((PATCH + 1) ** 2 * 2), gi = new Uint16Array(PATCH * PATCH * 6 * 1.25); let q = 0; for (let z = 0; z <= PATCH; z++) for (let x = 0; x <= PATCH; x++) g.set([x, z], (z * (PATCH + 1) + x) * 2);
+    // Full grid followed by its parent triangulation on the same vertices.
+    for (const stride of [1, 2]) {
+      for (let z = 0; z < PATCH; z += stride) for (let x = 0; x < PATCH; x += stride) {
+        const a = z * (PATCH + 1) + x, b = a + stride * (PATCH + 1);
+        gi.set([a, a + stride, b, a + stride, b + stride, b], q);
+        q += 6;
+      }
+    }
     this.grid = gpu.bufferFrom(g, S.VERTEX); this.gridI = gpu.bufferFrom(gi, S.INDEX); this.patches = gpu.buffer(512 * 16, S.VERTEX | S.COPY_DST);
     this.fixed = {}; for (const k of ['props', 'tracks']) if (this.opts.statics?.[k]?.length) this.fixed[k] = { b: gpu.bufferFrom(this.opts.statics[k], S.VERTEX, k), n: this.opts.statics[k].length / 10 };
     this.dyn = { actor: dynBuf(gpu, 40 * 6000), trail: dynBuf(gpu, 40 * 6000), puff: dynBuf(gpu, 20 * 1500) };
@@ -100,11 +109,16 @@ export class Renderer {
     }
   }
   #updateCascades(cam) {
-    const want = CASCADES.map((c, i) => { const h = V.norm([cam.fwd[0], 0, cam.fwd[2]]), g = [cam.eye[0] + h[0] * c.r * .62, 0, cam.eye[2] + h[2] * c.r * .62]; g[1] = this.world.height(g[0], g[2]); const tx = 2 * c.r / this.shadowSize, a = Math.round(V.dot(g, LR) / tx) * tx, b = Math.round(V.dot(g, LU) / tx) * tx, o = this.casc[i]; return { a, b, z: g[2], err: o ? Math.max(Math.abs(a - o[0]) / c.r, Math.abs(b - o[1]) / (c.r * .4)) : 9 }; });
+    // Static casters remain valid throughout a cached map. Relax recentering
+    // aloft, where more of the screen is covered by the wider cascades.
+    const altitude = cam.eye[1] - this.world.height(cam.eye[0], cam.eye[2]);
+    const extra = clamp((altitude - 60) / 160, 0, 1) * .08;
+    const h = V.norm([cam.fwd[0], 0, cam.fwd[2]]);
+    const want = CASCADES.map((c, i) => { const g = [cam.eye[0] + h[0] * c.r * .62, 0, cam.eye[2] + h[2] * c.r * .62]; g[1] = this.world.height(g[0], g[2]); const tx = 2 * c.r / this.shadowSize, a = Math.round(V.dot(g, LR) / tx) * tx, b = Math.round(V.dot(g, LU) / tx) * tx, o = this.casc[i]; return { a, b, z: g[2], err: o ? Math.max(Math.abs(a - o[0]) / c.r, Math.abs(b - o[1]) / (c.r * .4)) : 9 }; });
     // One redraw at a time, spread over `slices` frames into a spare layer, then swapped in. Camera cuts redraw at once.
     let n = 0; const cut = want.some(w => w.err > .75);
     if (cut) { this.job = null; want.forEach((w, i) => { if (w.err > .75) { this.#startCascade(i, w); while (this.job) { this.#sliceCascade(); n++; } } }); }
-    else { if (!this.job) { const d = want.map((w, i) => ({ w, i })).filter(d => d.w.err > .12).sort((x, y) => y.w.err - x.w.err)[0]; if (d) this.#startCascade(d.i, d.w); } if (this.job) { this.#sliceCascade(); n = 1; } }
+    else { if (!this.job) { const d = want.map((w, i) => ({ w, i })).filter(d => d.w.err > CASCADES[d.i].slack + extra).sort((x, y) => y.w.err - x.w.err)[0]; if (d) this.#startCascade(d.i, d.w); } if (this.job) { this.#sliceCascade(); n = 1; } }
     this.stats.shadowSlices = n;
   }
   #startCascade(i, w) {
@@ -120,7 +134,7 @@ export class Renderer {
   resize(w, h) {
     if (this.w === w && this.h === h) return; const { gpu, L } = this, T = GPUTextureUsage; this.w = w; this.h = h; this.targets?.forEach(t => t.destroy());
     const rt = (w, h, f = HDR) => gpu.texture(w, h, f, T.RENDER_ATTACHMENT | T.TEXTURE_BINDING); this.color = rt(w, h); this.depth = rt(w, h, 'depth32float'); this.hist = [rt(w, h), rt(w, h)];
-    this.bloom = []; for (let i = 0, a = w >> 2, b = h >> 2; i < 5; i++, a >>= 1, b >>= 1) this.bloom.push(rt(Math.max(1, a), Math.max(1, b)));
+    this.bloom = []; for (let i = 0, a = w >> 2, b = h >> 2; i < 5; i++, a >>= 1, b >>= 1) this.bloom.push(rt(Math.max(1, a), Math.max(1, b), this.bloomFormat));
     const hw = 2 ** Math.floor(Math.log2(w)), hh = 2 ** Math.floor(Math.log2(h)), n = Math.log2(Math.max(hw, hh)) + 1; this.hz = { w: hw, h: hh, n, t: gpu.texture(hw, hh, 'r32float', T.STORAGE_BINDING | T.TEXTURE_BINDING, { mips: n }) };
     const mv = l => this.hz.t.createView({ baseMipLevel: l, mipLevelCount: 1 }), dv = this.depth.createView(); this.hzBG = []; for (let l = 0; l < n; l++) this.hzBG.push(l ? gpu.group(L.hz1, [mv(l - 1), mv(l)]) : gpu.group(L.hz0, [dv, mv(0)]));
     this.main.cullBG = this.#cullBG(this.main, this.hz.t.createView());
@@ -151,14 +165,22 @@ export class Renderer {
   }
   #terrainPatches(cam, planes) {
     const PATCH = this.patchSize;
-    const out = [], e = cam.eye, HALF = WORLD / 2; let inner = null;
+    const out = [], coarse = [], e = cam.eye, HALF = WORLD / 2; let inner = null;
     for (let l = 0; l < 5; l++) { const s = CELL * 2 ** l, ps = PATCH * s, cx = l === 4 ? 0 : Math.round(e[0] / (2 * ps)) * 2 * ps, cz = l === 4 ? 0 : Math.round(e[2] / (2 * ps)) * 2 * ps;
       // The outer ring must reach both world edges even from a corner.
       const radius = l === 4 ? Math.ceil(HALF / ps) : 4;
       for (let j = -radius; j < radius; j++) for (let i = -radius; i < radius; i++) { const x = cx + i * ps, z = cz + j * ps; if (x >= HALF || z >= HALF || x + ps <= -HALF || z + ps <= -HALF) continue; if (inner && x >= inner[0] - 1 && x + ps <= inner[2] + 1 && z >= inner[1] - 1 && z + ps <= inner[3] + 1) continue;
-        const { center: c, halfHeight } = this.#patchBounds(x, z, s), h = ps / 2 + 2; if (planes.some(p => V.dot(p, c) + p[3] < -(h * (Math.abs(p[0]) + Math.abs(p[2])) + halfHeight * Math.abs(p[1])))) continue; out.push(x, z, s, l < 4 ? 1 : 0); }
+        const { center: c, halfHeight } = this.#patchBounds(x, z, s), h = ps / 2 + 2; if (planes.some(p => V.dot(p, c) + p[3] < -(h * (Math.abs(p[0]) + Math.abs(p[2])) + halfHeight * Math.abs(p[1])))) continue;
+        // Beyond the shader's morph band every odd vertex already lies on
+        // a parent triangle. Use its three corners directly, even at ring edges.
+        const nearest = Math.max(Math.abs(c[0] - e[0]), Math.abs(c[2] - e[2])) - ps / 2;
+        if (l < 4 && nearest >= 3 * ps) coarse.push(x, z, s, 0);
+        else out.push(x, z, s, l < 4 ? 1 : 0);
+      }
       inner = [cx - 4 * ps, cz - 4 * ps, cx + 4 * ps, cz + 4 * ps]; }
-    return new Float32Array(out);
+    const fineCount = out.length / 4, coarseCount = coarse.length / 4;
+    const tris = (fineCount + coarseCount / 4) * PATCH * PATCH * 2;
+    return { vertices: new Float32Array(out.concat(coarse)), fineCount, coarseCount, tris };
   }
   /** cam: { eye, fwd, up, fov }. dyn: optional { actor, trail, puff } vertex arrays; rider: [x,y,z,on]. */
   render(cam, dyn = {}) {
@@ -174,26 +196,38 @@ export class Renderer {
     // Otherwise scaling both focal length and LOD target cancels out at 540p.
     const scale = Math.max(H / 1080, o.mobile ? .85 / Math.min(asp, 1) : 0);
     this.#writeView(this.main, { vp, prevVp: this.valid ? this.prevDepthVp : vp, planes, eye: cam.eye, right, up, fwd: cam.fwd, focal: f * H / 2, scale, tgt: this.lod * scale, occ: o.occlusion && this.valid && this.hasDepth });
-    const tp = this.#terrainPatches(cam, planes); queue.writeBuffer(this.patches, 0, tp); const nd = {}; for (const k in this.dyn) { const a = dyn[k]; nd[k] = a?.length ? Math.min(a.byteLength, this.dyn[k].size) : 0; if (nd[k]) queue.writeBuffer(this.dyn[k], 0, a.buffer, a.byteOffset, nd[k]); }
+    const tp = this.#terrainPatches(cam, planes); queue.writeBuffer(this.patches, 0, tp.vertices); const nd = {}; for (const k in this.dyn) { const a = dyn[k]; nd[k] = a?.length ? Math.min(a.byteLength, this.dyn[k].size) : 0; if (nd[k]) queue.writeBuffer(this.dyn[k], 0, a.buffer, a.byteOffset, nd[k]); }
     const enc = device.createCommandEncoder(), tw = n => gpu.timer.pass(n); this.#cull(enc, this.main, 'cull');
     { const p = enc.beginRenderPass({ timestampWrites: tw('scene'), colorAttachments: [{ view: this.color.createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }], depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } });
       p.setBindGroup(0, this.frameBG); this.#drawTrees(p, this.main, 'tree'); this.#drawProps(p, 'prop');
       if (nd.actor) { p.setPipeline(P.actor); p.setVertexBuffer(0, this.dyn.actor); p.draw(nd.actor / 40); }
-      p.setPipeline(P.terrain); p.setVertexBuffer(0, this.grid); p.setVertexBuffer(1, this.patches); p.setIndexBuffer(this.gridI, 'uint16'); p.drawIndexed(PATCH * PATCH * 6, tp.length / 4); p.setPipeline(P.sky); p.draw(3);
+      p.setPipeline(P.terrain); p.setVertexBuffer(0, this.grid); p.setVertexBuffer(1, this.patches); p.setIndexBuffer(this.gridI, 'uint16'); const indices = PATCH * PATCH * 6;
+      p.drawIndexed(indices, tp.fineCount);
+      if (tp.coarseCount) p.drawIndexed(indices / 4, tp.coarseCount, indices, 0, tp.fineCount);
+      p.setPipeline(P.sky); p.draw(3);
       if (this.fixed.tracks) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.fixed.tracks.b); p.draw(this.fixed.tracks.n); }
       if (nd.trail) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.dyn.trail); p.draw(nd.trail / 40); } if (nd.puff) { p.setPipeline(P.puff); p.setVertexBuffer(0, this.dyn.puff); p.draw(4, nd.puff / 20); } p.end(); }
     if (o.occlusion) { const p = enc.beginComputePass({ timestampWrites: tw('hzb') }); for (let l = 0; l < this.hz.n; l++) { p.setPipeline(l ? P.hzbNext : P.hzbFirst); p.setBindGroup(0, this.hzBG[l]); p.dispatchWorkgroups(Math.ceil(Math.max(1, this.hz.w >> l) / 8), Math.ceil(Math.max(1, this.hz.h >> l) / 8)); } p.end(); }
-    const k = this.frame & 1, full = (name, pipe, bg, target, load) => { const p = enc.beginRenderPass({ timestampWrites: name ? tw(name) : undefined, colorAttachments: [{ view: target.createView(), loadOp: load ? 'load' : 'clear', storeOp: 'store' }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
-    full('taa', P.taa, this.pgTAA[k], this.hist[k]); this.bloom.forEach((b, i) => full(i ? 0 : 'bloom', P.down, i ? this.pgDown[i] : this.pgDown[0][k], b)); for (let i = 3; i >= 0; i--) full(0, P.up, this.pgUp[i + 1], this.bloom[i], true);
-    full('final', P.final, this.pgFinal[k], gpu.ctx.getCurrentTexture());
+    const k = this.frame & 1, full = (timestampWrites, pipe, bg, target, load) => { const p = enc.beginRenderPass({ timestampWrites, colorAttachments: [{ view: target.createView(), loadOp: load ? 'load' : 'clear', storeOp: 'store' }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
+    full(tw('taa'), P.taa, this.pgTAA[k], this.hist[k]);
+    const [startBloom, endBloom] = gpu.timer.span('bloom');
+    this.bloom.forEach((b, i) => full(i === 0 ? startBloom : undefined, P.down, i ? this.pgDown[i] : this.pgDown[0][k], b));
+    for (let i = 3; i >= 0; i--) full(i === 0 ? endBloom : undefined, P.up, this.pgUp[i + 1], this.bloom[i], true);
+    full(tw('final'), P.final, this.pgFinal[k], gpu.ctx.getCurrentTexture());
     const sb = this.statPool.pop(); if (sb) enc.copyBufferToBuffer(this.main.cnt, 0, sb, 0, 64); gpu.timer.resolve(enc); queue.submit([enc.finish()]);
     // Count near trees once, skipping bin 0 which counts their branch clusters.
-    gpu.timer.read(ms => this.#budget(ms)); if (sb) sb.mapAsync(1).then(() => { const c = new Uint32Array(sb.getMappedRange().slice(0)); sb.unmap(); this.statPool.push(sb); const bins = BINS.map((b, i) => Math.min(c[2 + i], b.cap)); Object.assign(this.stats, { visible: c.subarray(3, 9).reduce((sum, n) => sum + n, c[1]), occluded: c[10], near: c[1], bins, overflow: BINS.some((b, i) => c[2 + i] > b.cap) || c[1] > NEAR_CAP || c[0] > CHUNK_CAP, tris: bins.reduce((s, n, i) => s + n * BINS[i].tris, 0) + tp.length / 4 * PATCH * PATCH * 2 }); }).catch(() => {});
+    // The GPU result arrives asynchronously, possibly after a resize or LOD change.
+    const onGpu = this.onGpu, frame = this.frame, lod = this.lod, slices = this.stats.shadowSlices;
+    gpu.timer.read((ms, passes) => {
+      onGpu?.(ms, { frame, lod, width: W, height: H, slices, terrainTris: tp.tris, passes });
+      this.#budget(ms);
+    });
+    if (sb) sb.mapAsync(1).then(() => { const c = new Uint32Array(sb.getMappedRange().slice(0)); sb.unmap(); this.statPool.push(sb); const bins = BINS.map((b, i) => Math.min(c[2 + i], b.cap)); Object.assign(this.stats, { visible: c.subarray(3, 9).reduce((sum, n) => sum + n, c[1]), occluded: c[10], near: c[1], bins, overflow: BINS.some((b, i) => c[2 + i] > b.cap) || c[1] > NEAR_CAP || c[0] > CHUNK_CAP, tris: bins.reduce((s, n, i) => s + n * BINS[i].tris, 0) + tp.tris }); }).catch(() => {});
     this.hasDepth = o.occlusion; this.prevDepthVp = vp; this.prevVp = vpN; this.valid = true; this.frame++;
   }
   /** Holds the frame budget by trading clump size (pixels) for time. Tracks the 85th percentile of recent frames. */
   #budget(ms) {
-    this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms; this.onGpu?.(ms); if (!this.opts.adaptive || this.frame < (this.opts.mobile ? 30 : 90)) return; // load-time contention is not a signal
+    this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms; if (!this.opts.adaptive || this.frame < (this.opts.mobile ? 30 : 90)) return; // load-time contention is not a signal
     const h = this.recent ??= []; h.push(ms); if (h.length > 30) h.shift(); const peak = [...h].sort((a, b) => a - b)[h.length * .85 | 0];
     const e = peak / (this.opts.budget * .93); this.lod = clamp(this.lod * (e > 1 ? 1 + Math.min(e - 1, .5) * .06 : e < .9 ? 1 - (.9 - e) * .08 : 1), 3, 6.5);
     // Coarsest acceptable detail and still about to miss 60 fps: give up pixels. Merely being over budget is not enough,

@@ -72,9 +72,13 @@ fn push(b: u32, x: u32) { let at=atomicAdd(&cnt[2u+b],1u); if(at<BIN_CAP[b]){lis
   let px=treePx(V,tr);
   // Thin subpixel-width crowns gradually with a stable per-tree threshold.
   // Keep full coverage nearby and in the baked and dynamic shadow maps.
-  if(V.mobile>.5 && px<4.){
+  // The widest triangular silhouette is 2.24 * 2.7 / 14 of its height.
+  // On desktop, thin only below one pixel of projected crown width.
+  let cutoff=select(2.3,4.,V.mobile>.5);
+  if(V.eye.w<.5 && px<cutoff){
     let rank=f32((i*2654435769u)>>16u)/65536.;
-    if(rank>.18+.82*smoothstep(.6,4.,px)){return;}
+    let floorDensity=select(.45,.18,V.mobile>.5);
+    if(rank>mix(floorDensity,1.,smoothstep(.6,cutoff,px))){return;}
   }
   let r=tr.s*3.3; if(occluded(tr.p+vec3f(-r,-.5,-r),tr.p+vec3f(r,h+.5,r))){atomicAdd(&cnt[10],1u); return;}
 

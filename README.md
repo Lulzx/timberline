@@ -26,17 +26,17 @@ A WebGPU engine and snowboarding demo with zero runtime dependencies.
 
 ## ⚡ Performance
 
-Measured over the full 30-second flight on an Apple M4 Pro in Chrome at 1920×1080:
+One 30-second flight on an Apple M4 Pro on AC power in headless Chrome, with adaptive detail enabled. The renderer stayed at 1920×1080 for the entire flight.
 
-| | |
+| Metric | Result |
 |---|---|
-| 🌲 Trees in the world | 5.05 million, across 10 × 10 km |
-| 👀 Trees drawn per frame | about 500k typical, 1.4M in the widest views |
-| ⏱️ GPU time per frame | 8.7 ms median, 10.6 ms at the 95th percentile |
-| 🎯 Frames over the 11 ms budget | 2.3% |
-| 🎞️ Frame rate | 60 fps, slowest frame 16.8 ms |
+| 🌲 Trees in the world | 5,047,411 across 10.24 × 10.24 km |
+| 👀 Trees drawn per frame | 492k median, 1.37M peak |
+| ⏱️ GPU time per frame | 8.46 ms median, 10.27 ms at the 95th percentile |
+| 🎯 GPU samples over the 11 ms budget | 1.44% of 1,801 samples |
+| 🎞️ Chrome compositor | 60.03 events per second |
 
-The timings are from the build just before the opening ridge was reshaped, and will be measured again on mains power. Results vary with power and load. In the worst runs on a busy laptop, 10–15% of frames went over budget. Below 20% battery, browser frames dropped to 30 fps, which matches Chrome's Energy Saver.
+GPU clocks, power settings and background load affect these results. Adaptive rendering spends available time on finer branches. In this run the median detail target was 3 pixels, the finest setting. Compare fixed-detail runs when measuring the cost of a rendering change.
 
 ## 🎮 Controls
 
@@ -78,6 +78,8 @@ URL options:
 
 The renderer uses the display’s pixel density up to about 1.44 megapixels on touch devices and 2.36 megapixels on desktop. Rotating a phone preserves the pixel budget. The `res` option overrides that budget with a height limit.
 
+Desktop rendering gradually thins trees below 2.3 pixels of estimated height. The selection stays fixed per tree, and shadow maps keep the full forest. Terrain patches switch to a coarser index buffer once all their vertices lie on the parent surface. Distant shadow maps can move farther before refreshing.
+
 On touch devices, the renderer uses a smaller shadow map and terrain grid, draws fewer distant trees with subpixel crowns, and reduces branch detail as the short edge drops toward 540 pixels.
 
 A controller watches GPU time and adjusts clump size to stay inside the budget. If the GPU is still about to miss 60 fps, it lowers the resolution, and raises it again once there is room.
@@ -96,14 +98,17 @@ These drive an installed copy of Google Chrome. Run `npm install` first.
 
 ```sh
 npm run bench                      # startup time and real-time flight with GPU percentiles
-node tools/verify.mjs occlusion    # culling must not change the picture
-node tools/verify.mjs ride         # physics, collisions, kickers and rails
+npm run bench -- --json=flight.json # save frame samples and compositor event times
+node tools/stability.mjs           # measure shimmer at three stationary cameras
+node tools/verify.mjs all          # occlusion, riding, course memory and GPU timing
 node tools/mobile.mjs              # wide phone view at 540p, timed on the host GPU
 node tools/recover.mjs             # resolution climbs back after an overload
 npm run shots -- shots 2 9 24      # stills at chosen times
 ```
 
-Close other GPU-heavy apps before running the benchmark.
+Close other GPU-heavy apps before running the benchmark. For comparisons at the same detail level, use `npm run bench -- 'fixed&lod=6.5&res=1080'`. The default flight adapts detail and resolution.
+
+The benchmark reports browser callback intervals, Chrome display compositor events and GPU timestamps separately. Compositor events measure Chrome’s display cadence, including in headless mode. They cannot confirm physical monitor scanout. The JSON export includes resolution changes and GPU samples tagged with the frame, resolution, detail and shadow slice count at submission. Match samples to callbacks by frame number. Visibility and triangle counters use the last completed asynchronous readback. GPU passes can overlap, so their medians do not add up to total frame time. Missing timestamps or compositor events produce null timing summaries.
 
 ## 🚧 Known limits
 

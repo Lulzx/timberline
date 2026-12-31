@@ -153,8 +153,10 @@ fn tm(c: vec3f) -> vec3f { return c/(1.+max(c.r,max(c.g,c.b))); } fn itm(c: vec3
 fn aces(x: vec3f) -> vec3f { return saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14)); }
 fn hash(p: vec2f) -> f32 { let q=fract(vec3f(p.xyx)*.1031); let r=q+dot(q,q.yzx+33.33); return fract((r.x+r.y)*r.z); }
 @fragment fn final_(i: SO) -> @location(0) vec4f {
-  let c0=textureSampleLevel(A,smp,i.uv,0.); let z=textureLoad(D,vec2i(i.uv*F.res.xy),0); var v=(i.uv-prevUV(world(i.uv,z)))*F.mb.x; let l=length(v*F.res.xy); v*=min(1.,F.mb.y/max(l,.001)); var c=c0.rgb;
-  if(F.misc.w>.5&&l>1.&&c0.a>.5){ let j=hash(i.pos.xy+F.misc.y%17.*7.3)-.5; var s=c; var w=1.; for(var k=0;k<9;k++){ let t=(f32(k)+.5+j)/9.-.5; let q=textureSampleLevel(A,smp,i.uv+v*t,0.); s+=q.rgb*q.a; w+=q.a; } c=s/w; }
+  let c0=textureLoad(A,vec2i(i.pos.xy),0); let z=textureLoad(D,vec2i(i.pos.xy),0); var v=(i.uv-prevUV(world(i.uv,z)))*F.mb.x; let l=length(v*F.res.xy); v*=min(1.,F.mb.y/max(l,.001)); var c=c0.rgb;
+  if(F.misc.w>.5&&l>1.&&c0.a>.5){ let j=hash(i.pos.xy+F.misc.y%17.*7.3)-.5; var s=c; var w=1.; // Short streaks need fewer taps. Keep the full kernel for fast motion.
+    let taps=select(select(3,5,l>3.),9,l>5.);
+    for(var k=0;k<taps;k++){ let t=(f32(k)+.5+j)/f32(taps)-.5; let q=textureSampleLevel(A,smp,i.uv+v*t,0.); s+=q.rgb*q.a; w+=q.a; } c=s/w; }
   // Restore fine contrast after temporal filtering, outside the history
   // feedback loop. Limit the correction at bright snow and dark tree edges.
   if(l<2.){

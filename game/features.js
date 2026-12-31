@@ -17,19 +17,36 @@ const LIFT = [[60, 110], [-118, -215]], VILLAGE = { s0: 4470, s1: 4760 }, ARCH =
 /** Sculpts the features into the heightfield before it is uploaded. */
 export function sculpt(world, piste, track) {
   const { heights, pisteMask } = world, bell = (s, [a, b], r = 30) => smooth(a, a + r, s) * (1 - smooth(b - r, b, s));
-  for (let k = 0; k < heights.length; k++) {
-    if (track.dist[k] > 75) continue; const s = track.near[k] * 4, v = track.side[k], av = Math.abs(v), hw = piste.half[Math.min(piste.half.length - 1, track.near[k] | 0)]; let d = 0;
+  for (const { start, values } of track) for (let j = 0, k = start; j < values.length; j += 3, k++) {
+    const dist = values[j];
+    if (dist >= 110) continue;
+    const near = values[j + 1], s = near * 4, v = values[j + 2], av = Math.abs(v);
+    const hw = piste.half[Math.min(piste.half.length - 1, near | 0)];
+    const o = v - hw;
+    if (s > VILLAGE.s0 - 25 && s < VILLAGE.s1 + 15 && o > 0 && o < 52 &&
+        Math.abs((k % HRES) * CELL - WORLD / 2) <= 1300 && Math.abs(Math.floor(k / HRES) * CELL - WORLD / 2) <= 1300) {
+      pisteMask[k] = Math.max(pisteMask[k], o < 14 ? .7 : .34);
+    }
+    if (dist > 75) continue;
+    let d = 0;
     for (const q of KICKERS) { const u = (s - q.s + q.L) / q.L; if (u > 0 && u <= 1) d += q.h * Math.pow(u, 1.8) * (1 - smooth(q.w, q.w + 2.6, Math.abs(v - q.v))); }
     const p = bell(s, PIPE, 40); if (p) { const x = av / hw; d += p * (6.5 * Math.pow(clamp((x - .38) / .62, 0, 1), 2) * (1 - smooth(1.12, 1.7, x)) - 1.6 * (1 - smooth(.3, .7, x))); }
     const m = bell(s, MOGULS); if (m) d += m * 1.05 * Math.sin(s * .52 + Math.sin(v * .31)) * Math.sin(v * .62) * (1 - smooth(hw - 6, hw, av));
     for (const r of ROLLERS) { const q = bell(s, r); if (q) d += q * 1.15 * (Math.sin((s - r[0]) * .19) + 1) * .5 * (1 - smooth(hw - 5, hw + 4, av)); }
     heights[k] += d;
   }
-  // Village green and the lift line cut through the forest
-  { const [a, b] = LIFT, L = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
-    for (let k = 0; k < heights.length; k++) { const x = (k % HRES) * CELL - WORLD / 2, z = Math.floor(k / HRES) * CELL - WORLD / 2; if (Math.abs(x) > 1300 || Math.abs(z) > 1300) continue;
-      const t = (x - a[0]) * ux + (z - a[1]) * uz, e = Math.abs((x - a[0]) * uz - (z - a[1]) * ux); if (t > -14 && t < L + 14 && e < 12) pisteMask[k] = Math.max(pisteMask[k], .7);
-      const s = track.near[k] * 4, o = track.side[k] - piste.half[track.near[k] | 0]; if (track.dist[k] < 110 && s > VILLAGE.s0 - 25 && s < VILLAGE.s1 + 15 && o > 0 && o < 52) pisteMask[k] = Math.max(pisteMask[k], o < 14 ? .7 : .34); } }
+  // Only scan the lift segment's padded bounding rectangle.
+  const [a, b] = LIFT, L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+  const grid = x => clamp(Math.floor((x + WORLD / 2) / CELL), 0, HRES - 1);
+  const pad = Math.hypot(14, 12);
+  for (let z = grid(Math.min(a[1], b[1]) - pad); z <= grid(Math.max(a[1], b[1]) + pad); z++) {
+    for (let x = grid(Math.min(a[0], b[0]) - pad); x <= grid(Math.max(a[0], b[0]) + pad); x++) {
+      const dx = x * CELL - WORLD / 2 - a[0], dz = z * CELL - WORLD / 2 - a[1];
+      const t = dx * ux + dz * uz, e = Math.abs(dx * uz - dz * ux), k = z * HRES + x;
+      if (t > -14 && t < L + 14 && e < 12) pisteMask[k] = Math.max(pisteMask[k], .7);
+    }
+  }
   // Level, treeless pads for buildings and pylons
   const course = new Course(piste); world.cabins = cabinSites(course); world.pylons = pylonSites();
   for (const p of [...world.cabins.map(c => ({ ...c, r: 13 })), ...world.pylons.map(p => ({ ...p, r: 4 }))]) {

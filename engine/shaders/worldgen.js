@@ -44,6 +44,7 @@ fn gully(p: vec2f, dir: vec2f) -> vec3f { let ip=vec2i(floor(p)); let fp=fract(p
 
 export const surfaceWGSL = wgslConfig + noise + /* wgsl */`
 @group(0) @binding(0) var hT: texture_2d<f32>;
+@group(0) @binding(1) var pisteT: texture_2d<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.,0.,1.); }
 fn H(c: vec2i) -> f32 { return textureLoad(hT,clamp(c,vec2i(0),vec2i(HRES-1)),0).x; }
 fn Hb(p: vec2f) -> f32 { let g=clamp((p+HALF)/CELL,vec2f(0),vec2f(f32(HRES)-1.001)); let i=vec2i(g); let f=fract(g); return mix(mix(H(i),H(i+vec2i(1,0)),f.x),mix(H(i+vec2i(0,1)),H(i+vec2i(1,1)),f.x),f.y); }
@@ -54,8 +55,8 @@ struct O { @location(0) n: vec2f, @location(1) m: vec4f }
   let g=vec2f(H(c+vec2i(1,0))-H(c-vec2i(1,0)),H(c+vec2i(0,1))-H(c-vec2i(0,1)))/(2.*CELL);
   let wide=vec2f(H(c+vec2i(5,0))-H(c-vec2i(5,0)),H(c+vec2i(0,5))-H(c-vec2i(0,5)))/(10.*CELL);
   let lap=(H(c+vec2i(4,0))+H(c-vec2i(4,0))+H(c+vec2i(0,4))+H(c-vec2i(0,4))-4.*h)*.1;
-  // piste distance is packed by the carver as a second row-major channel in the green component
-  let piste=max(textureLoad(hT,c,0).y,0.);
+  // Positive weights mark the run. Negative weights control forest density.
+  let weight=textureLoad(pisteT,c,0).x; let piste=max(weight,0.);
   let s=length(g); let n=fbm(p/60.+9.,4);
   var rock=smoothstep(1.32,1.90,s*.75+length(wide)*.25+n*.7+fbm(vec2f(p.x+p.y,p.x-p.y)/vec2f(23.,140.),3)*.5-lap*.07); rock*=1.-smoothstep(.2,.8,piste);
   let big=fbm(p/520.+31.,4); let alt=h+big*420.+n*90.;
@@ -67,17 +68,18 @@ struct O { @location(0) n: vec2f, @location(1) m: vec4f }
   { let u=spurUV(p); let v=u.y+n*30.+fbm(p/24.+17.,2)*34.; let crest=1.-smoothstep(24.,44.,abs(v-8.)); let m=vec2f(u.x*1329.,u.y); let front=(1.-smoothstep(440.,462.,m.x+n*46.+fbm(p/30.+3.,2)*40.-max(m.y-60.,0.)*.35))*step(-40.,v)*(1.-smoothstep(330.,380.,v));
     let near=1.-smoothstep(14.,30.,length((m-vec2f(405.,92.))*vec2f(1.,.62))+n*20.); let field=front*(1.-near); f*=mix(1.,.50+.5*smoothstep(-.1,.25,fbm(p/27.+51.,2)),step(0.,u.x)*step(u.x,.75)*step(-10.,v)); f*=1.-max(crest,field)*step(-.2,u.x)*step(u.x,1.05); }
   // Stands along ledge roads (packed below -2) grow in clumps whatever the slope
-  { let st=saturate(-textureLoad(hT,c,0).y-2.); f=max(f,st*.55*smoothstep(.02,.30,fbm(p/64.+71.,3))); if(textureLoad(hT,c,0).y<-1.9){ rock*=.6*smoothstep(.12,.32,n); } }
+  { let st=saturate(-weight-2.); f=max(f,st*.55*smoothstep(.02,.30,fbm(p/64.+71.,3))); if(weight<-1.9){ rock*=.6*smoothstep(.12,.32,n); } }
   f*=1.-smoothstep(.02,.5,piste+n*.25*step(.001,piste));
   f*=1.-smoothstep(.1,.5,rock);
   // Baked terrain sun visibility with a soft penumbra
   var vis=1.; var t=5.; let sl=SUN.xz; for(var i=0;i<150;i++){ let y=h+1.5+SUN.y*t; if(y>2700.){break;} let k=(y-Hb(p+sl*t)); vis=min(vis,.5+k/(t*.022+1.)); if(vis<=0.){break;} t+=max(4.,min(abs(k)*.9,60.)+t*.012); if(t>9000.){break;} }
   return O(g,vec4f(rock,f,piste,clamp(vis,0.,1.)));
 }
-@group(0) @binding(0) var src: texture_2d<f32>; @group(0) @binding(1) var smp: sampler;
+@group(0) @binding(0) var src: texture_2d<f32>;
 @fragment fn mip(@builtin(position) q: vec4f) -> @location(0) vec4f { let c=vec2i(q.xy)*2; return (textureLoad(src,c,0)+textureLoad(src,c+vec2i(1,0),0)+textureLoad(src,c+vec2i(0,1),0)+textureLoad(src,c+vec2i(1,1),0))*.25; }`;
 
 export const placeWGSL = wgslConfig + noise + /* wgsl */`
+@group(0) @binding(4) var pisteT: texture_2d<f32>;
 struct Tile { lo: f32, hi: f32, count: u32, first: u32 }
 @group(0) @binding(0) var hT: texture_2d<f32>; @group(0) @binding(1) var mT: texture_2d<f32>;
 @group(0) @binding(2) var<storage,read_write> tiles: array<Tile>; @group(0) @binding(3) var<storage,read_write> trees: array<vec2u>;
@@ -88,7 +90,7 @@ fn Hb(p: vec2f) -> f32 { let g=clamp((p+HALF)/CELL,vec2f(0),vec2f(f32(HRES)-1.00
   for(var k=0u;k<SLOTS;k++){
     let cell=vec2u(k%SIDE,k/SIDE); let gc=vec2i(vec2u(t%TILES,t/TILES)*SIDE+cell); let r=h2(gc); let r2=h2(gc+vec2i(9173,3301));
     let lp=(vec2f(cell)+.08+r*.84)*step; let p=o+lp; let m=textureLoad(mT,vec2i((p+HALF)/CELL),0);
-    let patchv=fbm(p/85.,2); let dens=m.y*(1.10+patchv*1.1+fbm(p/23.+5.,2)*.5)*(1.-.62*smoothstep(.0,.55,-textureLoad(hT,vec2i((p+HALF)/CELL),0).y));
+    let patchv=fbm(p/85.,2); let dens=m.y*(1.10+patchv*1.1+fbm(p/23.+5.,2)*.5)*(1.-.62*smoothstep(.0,.55,-textureLoad(pisteT,vec2i((p+HALF)/CELL),0).x));
     if(r2.x>dens){continue;}
     // Mix of mature trees, understory and edge saplings
     var s=mix(.62,1.18,pow(r2.y,.8))*(1.+patchv*.35); let h3=h2(gc+vec2i(77,-1234)); if(h3.x<.13){s*=.45;} s*=mix(.55,1.,smoothstep(.15,.8,m.y));

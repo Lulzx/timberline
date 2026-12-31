@@ -4,7 +4,7 @@ import { clamp, lerp, smooth } from './math.js';
 
 /** Generates the static world: heightfield, carved run, surface maps and every tree. */
 export class World {
-  /** sculpt(world, piste, track) may edit heights and pisteMask before upload; sideTrails are extra narrow runs: { path: points | world => points, width, stand: grow trees along it even on steep ground }. */
+  /** sculpt(world, piste, trackRows) may edit heights and pisteMask before upload; sideTrails are extra narrow runs: { path: points | world => points, width, stand: grow trees along it even on steep ground }. */
   static async create(gpu, controlPoints, log = () => {}, { sculpt, sideTrails = [] } = {}) {
     const w = new World(), { device, queue } = gpu; w.gpu = gpu;
     log('Raising mountains');
@@ -25,20 +25,31 @@ export class World {
       carve(w, typeof path === 'function' ? path(w) : path, { R: 70, tilt: 0, width: () => width, soft: 14, stand });
     }
     sculpt?.(w, w.piste, main.track);
-    // rg32float: height, piste weight (negative: closeness to the run, thins the forest)
-    const T = GPUTextureUsage; w.heightTex = gpu.texture(N, N, 'rg32float', T.TEXTURE_BINDING | T.COPY_DST, { label: 'height' });
-    const rows = 512, tmp = new Float32Array(N * rows * 2);
-    for (let y = 0; y < N; y += rows) { for (let i = 0; i < N * rows; i++) { tmp[i * 2] = w.heights[y * N + i]; tmp[i * 2 + 1] = w.pisteMask[y * N + i]; } queue.writeTexture({ texture: w.heightTex, origin: [0, y] }, tmp, { bytesPerRow: N * 8 }, [N, rows]); }
+    w.trackBytes = main.track?.reduce((sum, row) => sum + row.values.byteLength, 0) ?? 0;
+    main.track = null;
+    // Only height survives planting. Separate planes also avoid interleaving
+    // 16 million pairs into a staging array on the CPU.
+    const T = GPUTextureUsage;
+    const upload = (data, label) => {
+      const tex = gpu.texture(N, N, 'r32float', T.TEXTURE_BINDING | T.COPY_DST, { label });
+      for (let y = 0; y < N; y += bandH) {
+        queue.writeTexture({ texture: tex, origin: [0, y] }, data,
+          { offset: y * N * 4, bytesPerRow: N * 4 }, [N, bandH]);
+      }
+      return tex;
+    };
+    w.heightTex = upload(w.heights, 'height');
+    const pisteTex = upload(w.pisteMask, 'piste');
     w.pisteMask = null;
     log('Baking light');
     const mips = Math.log2(N) + 1 | 0;
     w.normalTex = gpu.texture(N, N, 'rg16float', T.TEXTURE_BINDING | T.RENDER_ATTACHMENT, { mips, label: 'slope' });
     w.maskTex = gpu.texture(N, N, 'rgba8unorm', T.TEXTURE_BINDING | T.RENDER_ATTACHMENT, { mips, label: 'mask' });
     const sm = gpu.module(surfaceWGSL, 'surface');
-    const uf = [{ visibility: 2, texture: { sampleType: 'unfilterable-float' } }], sL = gpu.layout(uf);
-    const mk = (entryPoint, targets) => device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [sL] }), vertex: { module: sm, entryPoint: 'vs' }, fragment: { module: sm, entryPoint, targets: targets.map(format => ({ format })) } });
+    const uf = [{ visibility: 2, texture: { sampleType: 'unfilterable-float' } }], sL = gpu.layout(uf), surfaceLayout = gpu.layout([...uf, ...uf]);
+    const mk = (entryPoint, targets) => device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [entryPoint === 'fs' ? surfaceLayout : sL] }), vertex: { module: sm, entryPoint: 'vs' }, fragment: { module: sm, entryPoint, targets: targets.map(format => ({ format })) } });
     const [ps, pn, pm] = await Promise.all([mk('fs', ['rg16float', 'rgba8unorm']), mk('mip', ['rg16float']), mk('mip', ['rgba8unorm'])]);
-    const sbg = gpu.group(sL, [w.heightTex.createView()]), one = (t, l) => t.createView({ baseMipLevel: l, mipLevelCount: 1 });
+    const sbg = gpu.group(surfaceLayout, [w.heightTex.createView(), pisteTex.createView()]), one = (t, l) => t.createView({ baseMipLevel: l, mipLevelCount: 1 });
     for (let y = 0; y < N; y += 512) { // banded so slow GPUs do not hit a watchdog
       const e = device.createCommandEncoder(), p = e.beginRenderPass({ colorAttachments: [w.normalTex, w.maskTex].map(t => ({ view: one(t, 0), loadOp: y ? 'load' : 'clear', storeOp: 'store' })) });
       p.setPipeline(ps); p.setBindGroup(0, sbg); p.setScissorRect(0, y, N, 512); p.draw(3); p.end(); queue.submit([e.finish()]);
@@ -46,11 +57,12 @@ export class World {
     { const e = device.createCommandEncoder(); for (const [t, pl] of [[w.normalTex, pn], [w.maskTex, pm]]) for (let l = 1; l < mips; l++) { const p = e.beginRenderPass({ colorAttachments: [{ view: one(t, l), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(pl); p.setBindGroup(0, gpu.group(sL, [one(t, l - 1)])); p.draw(3); p.end(); } queue.submit([e.finish()]); }
     log('Planting trees');
     w.tiles = gpu.buffer(TILES * TILES * 16, S.STORAGE | S.COPY_SRC, 'tiles'); w.trees = gpu.buffer(TILES * TILES * SLOTS * 8, S.STORAGE | S.COPY_SRC, 'trees');
-    const pL = gpu.layout([{ visibility: 4, texture: { sampleType: 'unfilterable-float' } }, { visibility: 4, texture: {} }, { visibility: 4, buffer: { type: 'storage' } }, { visibility: 4, buffer: { type: 'storage' } }]);
+    const pL = gpu.layout([{ visibility: 4, texture: { sampleType: 'unfilterable-float' } }, { visibility: 4, texture: {} }, { visibility: 4, buffer: { type: 'storage' } }, { visibility: 4, buffer: { type: 'storage' } }, { visibility: 4, texture: { sampleType: 'unfilterable-float' } }]);
     const pp = await gpu.compute(gpu.module(placeWGSL, 'place'), 'place', [pL]);
     const tr = gpu.buffer(TILES * TILES * 16, S.COPY_DST | S.MAP_READ), e = device.createCommandEncoder(), p = e.beginComputePass();
-    p.setPipeline(pp); p.setBindGroup(0, gpu.group(pL, [w.heightTex.createView(), w.maskTex.createView(), w.tiles, w.trees])); p.dispatchWorkgroups(Math.ceil(TILES * TILES / 64)); p.end();
+    p.setPipeline(pp); p.setBindGroup(0, gpu.group(pL, [w.heightTex.createView(), w.maskTex.createView(), w.tiles, w.trees, pisteTex.createView()])); p.dispatchWorkgroups(Math.ceil(TILES * TILES / 64)); p.end();
     e.copyBufferToBuffer(w.tiles, 0, tr, 0, tr.size); queue.submit([e.finish()]);
+    pisteTex.destroy();
     await tr.mapAsync(1); const td = new Uint32Array(tr.getMappedRange()); w.treeCount = 0; for (let i = 2; i < td.length; i += 4) w.treeCount += td[i]; tr.destroy();
     return w;
   }
@@ -73,11 +85,7 @@ function carve(w, cps, { keepTrack = false, R = 330, tilt = .018, soft = 60, sta
   // Monotone fit centred between the running minimum and maximum: descends without trenching
   const lo = [...y], hi = [...y]; for (let i = 1; i < M; i++) lo[i] = Math.min(lo[i], lo[i - 1]); for (let i = M - 2; i >= 0; i--) hi[i] = Math.max(hi[i], hi[i + 1]); y = blur(lo.map((v, i) => (v + hi[i]) / 2 + (M / 2 - i) * 4 * tilt), Math.min(50, soft));
   if (tilt) y = y.map((v, i) => v + Math.sin(i * 4 / 95) * 1.6 + Math.sin(i * 4 / 41) * .5);
-  const track = keepTrack ? {
-    dist: new Float32Array(HRES * HRES).fill(1e9),
-    near: new Float32Array(HRES * HRES),
-    side: new Float32Array(HRES * HRES)
-  } : null;
+  const track = keepTrack ? [] : null;
   const r = Math.ceil(R / CELL), half = new Float32Array(M);
   for (let i = 0; i < M; i++) half[i] = width(i);
   const tan = P.map((_, i) => { const a = P[Math.max(0, i - 3)], b = P[Math.min(M - 1, i + 3)], l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; });
@@ -105,16 +113,21 @@ function carve(w, cps, { keepTrack = false, R = 330, tilt = .018, soft = 60, sta
         if (d2 < dist[x] * dist[x]) { dist[x] = Math.sqrt(d2); closest[x] = i; }
       }
     }
+    // Store only each affected row span. Triples are distance, course
+    // sample and lateral offset. Gaps keep the out-of-range sentinel.
+    const values = track && new Float32Array((last - first + 1) * 3);
+    if (values) track.push({ start: z * HRES + first, values });
     // Project onto the tangent only once, after the nearest sample is known.
     for (let x = first; x <= last; x++) {
       const d = dist[x];
-      if (d === 1e9 || (!track && d >= R)) continue;
+      const offset = (x - first) * 3;
+      if (values) values[offset] = d;
+      if (d >= R) continue;
       const k = z * HRES + x, n = closest[x], dx = x * CELL - WORLD / 2 - P[n][0], dz = wz - P[n][1];
       const al = dx * tan[n][0] + dz * tan[n][1];
       // Match the float32 track precision even when no track is retained.
       const f = Math.fround(clamp(n + al / 4, 0, M - 1)), side = Math.fround(tan[n][0] * dz - tan[n][1] * dx);
-      if (track) { track.dist[k] = d; track.near[k] = f; track.side[k] = side; }
-      if (d >= R) continue;
+      if (values) { values[offset + 1] = f; values[offset + 2] = side; }
       const glade = d > 40 ? -(1 - d / R) : 0;
       const i = f | 0, j = Math.min(M - 1, i + 1), q = f - i;
       const hw = lerp(half[i], half[j], q), py = lerp(y[i], y[j], q), cv = lerp(curv[i], curv[j], q);
