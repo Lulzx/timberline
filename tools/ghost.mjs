@@ -1,0 +1,11 @@
+/** Trails left behind near objects: compares a frame reached at speed with the same view settled. node tools/ghost.mjs [image]. */
+import { open } from './browser.mjs'; const { page, close } = await open('manual&nohud&res=720&mode=ride', { w: 1280, h: 720 });
+const shoot = (at, moving) => page.evaluate(async ([at, moving]) => {
+  const e = engine, c = e.course, R = e.R; R.opts.shutter = 0; const view = i => { const s = at + i * .72, a = c.at(s), k = a.half + 2.5 - i * .02, x = a.p[0] + a.side[0] * k, z = a.p[2] + a.side[2] * k, t = .15 + .004 * i, d = [a.d[0] * Math.cos(t) + a.side[0] * Math.sin(t), -.04, a.d[2] * Math.cos(t) + a.side[2] * Math.sin(t)], l = Math.hypot(...d); return { eye: [x, e.world.height(x, z) + 2.7, z], fwd: d.map(q => q / l), up: [0, 1, 0], fov: 1.3 }; };
+  if (!moving) R.valid = false; for (let i = 0; i < 50; i++) { e.lookAt(view(moving ? i : 49)); if (i < 49) await e.gpu.queue.onSubmittedWorkDone(); }
+  const v = document.createElement('canvas'); v.width = R.w; v.height = R.h; const g = v.getContext('2d'); g.drawImage(e.gpu.canvas, 0, 0); await e.gpu.queue.onSubmittedWorkDone(); const p = g.getImageData(0, 0, R.w, R.h).data; (window.seen ??= {})[moving] = p;
+  if (moving) return 0; const m = seen[true]; let n = 0, sky = 0; // open sky only: smooth in the settled view for 6 px around
+  for (let y = 8; y < R.h * .45; y++) for (let x = 8; x < R.w - 8; x++) { const o = (y * R.w + x) * 4; let flat = true; for (const q of [-24, 24, -R.w * 24, R.w * 24]) for (let ch = 0; ch < 3; ch++) flat &&= Math.abs(p[o + q + ch] - p[o + ch]) < 9; if (!flat || p[o] < 110) continue; sky++; n += Math.abs(m[o] - p[o]) + Math.abs(m[o + 1] - p[o + 1]) + Math.abs(m[o + 2] - p[o + 2]) > 21; } return { sky, ghosted: +(n / sky * 100).toFixed(2) };
+}, [at, moving]);
+let bad = 0; for (const at of [4600, 4680, 7000]) { await shoot(at, true); if (process.argv[2] && at === 4600) await page.screenshot({ path: process.argv[2] }); const r = await shoot(at, false); const ok = r.ghosted < 1; console.log(ok ? 'PASS' : 'FAIL', `sky ghosting at ${at} m`, `${r.ghosted}% of ${r.sky} sky pixels`); bad += !ok; }
+console.log('gpu errors', await page.evaluate(() => engine.gpu.errors.length)); await close(); process.exit(bad ? 1 : 0);

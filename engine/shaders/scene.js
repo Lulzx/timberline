@@ -178,10 +178,12 @@ fn kernel(j: f32) -> vec3f {
 fn world(uv: vec2f, z: f32) -> vec3f { let q=vec2f(uv.x*2.-1.,1.-uv.y*2.); return F.eye.xyz+(F.fwd.xyz+F.right.xyz*q.x+F.up.xyz*q.y)*(F.misc.z/max(z,1e-6)); }
 fn prevUV(p: vec3f) -> vec2f { let c=F.prevVp*vec4f(p,1.); return vec2f(c.x,-c.y)/c.w*.5+.5; }
 fn tm(c: vec3f) -> vec3f { return c/(1.+max(c.r,max(c.g,c.b))); } fn itm(c: vec3f) -> vec3f { return c/max(1.-max(c.r,max(c.g,c.b)),.002); }
+// History alpha carries two things: 0 for the rider, else 1 for far surfaces down to .6 for near ones.
+fn farness(z: f32) -> f32 { return 1.-smoothstep(.0002,.0015,z); }
 @fragment fn taa(i: SO) -> @location(0) vec4f {
   let c=vec2i(i.pos.xy); let mx=vec2i(F.res.xy)-1; var m1=vec3f(0); var m2=vec3f(0); var cur=vec3f(0); var a=1.; var z=0.;
   for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){ let q=clamp(c+vec2i(x,y),vec2i(0),mx); let s=textureLoad(A,q,0); let t=tm(s.rgb); m1+=t; m2+=t*t; cur+=t*(i.wx[x+1]*i.wy[y+1]); if(x==0&&y==0){a=s.a;} z=max(z,textureLoad(D,q,0)); }}
-  m1/=9.; let sd=sqrt(max(m2/9.-m1*m1,vec3f(0))); let p=prevUV(world(i.uv,z)); if(F.misc.w<.5||any(p<vec2f(0))||any(p>vec2f(1))){return vec4f(itm(cur),a);}
+  m1/=9.; let sd=sqrt(max(m2/9.-m1*m1,vec3f(0))); let far=farness(z); let keep=a*(.6+.4*far); let p=prevUV(world(i.uv,z)); if(F.misc.w<.5||any(p<vec2f(0))||any(p>vec2f(1))){return vec4f(itm(cur),keep);}
   // Catmull-Rom history (5 taps) keeps distant trees crisp in motion
   let sp=p*F.res.xy; let t1=floor(sp-.5)+.5; let f=sp-t1; let w0=f*(-.5+f*(1.-.5*f)); let w1=1.+f*f*(-2.5+1.5*f); let w2=f*(.5+f*(2.-1.5*f)); let w3=f*f*(-.5+.5*f); let w12=w1+w2; let t0=(t1-1.)*F.res.zw; let t3=(t1+2.)*F.res.zw; let t12=(t1+w2/w12)*F.res.zw;
   var h=textureSampleLevel(B,smp,vec2f(t12.x,t0.y),0.).rgb*w12.x*w0.y+textureSampleLevel(B,smp,vec2f(t0.x,t12.y),0.).rgb*w0.x*w12.y+textureSampleLevel(B,smp,t12,0.).rgb*w12.x*w12.y+textureSampleLevel(B,smp,vec2f(t3.x,t12.y),0.).rgb*w3.x*w12.y+textureSampleLevel(B,smp,vec2f(t12.x,t3.y),0.).rgb*w12.x*w3.y;
@@ -189,9 +191,11 @@ fn tm(c: vec3f) -> vec3f { return c/(1.+max(c.r,max(c.g,c.b))); } fn itm(c: vec3
   // A subpixel tree or window can miss every sample in the current
   // neighborhood. Allow a small residual in tone-mapped history at distance.
   // At dusk that residual would leave bulb trails on the dark sky, so drop it there.
-  let farWeight=(1.-smoothstep(.0002,.0015,z))*select(1.,1.-F.fx.y,z<=0.);
+  // Something near that has just moved off a far surface must not leave that residual behind as a ghost.
+  let left=far-(textureSampleLevel(B,smp,p,0.).a-.6)/.4;
+  let farWeight=far*select(1.,1.-F.fx.y,z<=0.)*(1.-smoothstep(.05,.3,left));
   let band=sd*(1.15+.45*farWeight)+.032*farWeight*(1.-.5*F.fx.y);
-  h=clamp(h,m1-band,m1+band); let k=mix(.09-.025*farWeight,.35,1.-a); return vec4f(itm(mix(h,cur,k)),a); }
+  h=clamp(h,m1-band,m1+band); let k=mix(.09-.025*farWeight,.35,1.-a); return vec4f(itm(mix(h,cur,k)),keep); }
 @fragment fn down(i: SO) -> @location(0) vec4f { let t=1./vec2f(textureDimensions(A)); var c=vec3f(0); for(var k=0u;k<4u;k++){ let o=vec2f(f32(k&1u),f32(k>>1u))*2.-1.; let s=textureSampleLevel(A,smp,i.uv+o*t,0.).rgb; c+=min(s,vec3f(6.)); } return vec4f(c*.25,1.); }
 @fragment fn upb(i: SO) -> @location(0) vec4f { let t=1./vec2f(textureDimensions(A)); var c=vec3f(0); for(var k=0u;k<4u;k++){ let o=(vec2f(f32(k&1u),f32(k>>1u))*2.-1.)*.75; c+=textureSampleLevel(A,smp,i.uv+o*t,0.).rgb; } return vec4f(c*.25,.5); }
 fn aces(x: vec3f) -> vec3f { return saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14)); }
@@ -200,7 +204,7 @@ fn hash(p: vec2f) -> f32 { let q=fract(vec3f(p.xyx)*.1031); let r=q+dot(q,q.yzx+
   let c0=textureLoad(A,vec2i(i.pos.xy),0); let z=textureLoad(D,vec2i(i.pos.xy),0); var v=(i.uv-prevUV(world(i.uv,z)))*F.mb.x; let l=length(v*F.res.xy); v*=min(1.,F.mb.y/max(l,.001)); var c=c0.rgb;
   if(F.misc.w>.5&&l>1.&&c0.a>.5){ let j=hash(i.pos.xy+F.misc.y%17.*7.3)-.5; var s=c; var w=1.; // Short streaks need fewer taps. Keep the full kernel for fast motion.
     let taps=select(select(3,5,l>3.),9,l>5.);
-    for(var k=0;k<taps;k++){ let t=(f32(k)+.5+j)/f32(taps)-.5; let q=textureSampleLevel(A,smp,i.uv+v*t,0.); s+=q.rgb*q.a; w+=q.a; } c=s/w; }
+    for(var k=0;k<taps;k++){ let t=(f32(k)+.5+j)/f32(taps)-.5; let q=textureSampleLevel(A,smp,i.uv+v*t,0.); let m=smoothstep(0.,.6,q.a); s+=q.rgb*m; w+=m; } c=s/w; }
   // Restore fine contrast after temporal filtering, outside the history
   // feedback loop. Limit the correction at bright snow and dark tree edges.
   if(l<2.){

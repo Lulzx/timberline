@@ -109,6 +109,7 @@ node tools/stability.mjs           # measure shimmer at three stationary cameras
 node tools/verify.mjs all          # occlusion, riding, course memory and GPU timing
 node tools/ride.mjs                # board physics, with pictures of the track it leaves
 node tools/hits.mjs                # rides into every solid object at two speeds
+node tools/ghost.mjs               # trails left on the sky behind trees at speed
 node tools/sound.mjs               # each mode's sound rendered to WAV, with level checks
 node tools/mobile.mjs              # wide phone view at 540p, timed on the host GPU
 node tools/recover.mjs             # resolution climbs back after an overload
