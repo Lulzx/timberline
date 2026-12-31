@@ -2,10 +2,16 @@ import { GPU } from '../engine/gpu.js'; import { World } from '../engine/world.j
 import { CONTROL, Course } from './course.js'; import { sculpt, buildProps, SIDE_TRAILS } from './features.js'; import { Rider } from './rider.js'; import { cinematic, CINE, Chase, Fly } from './cameras.js';
 const $ = id => document.getElementById(id), qs = new URLSearchParams(location.search), num = (k, d) => qs.has(k) ? +qs.get(k) : d, manual = qs.has('manual');
 const RIDE_START = 3900, canvas = $('view'), mobile = matchMedia('(pointer: coarse)').matches;
+/** The bar tracks both jobs that run during loading: building the world and compiling shaders. */
+const loading = { world: 0, shaders: 0 };
+function progress(part, value, label) {
+  loading[part] = Math.max(loading[part], value); if (label) $('load').firstElementChild.textContent = label;
+  const p = loading.world * .7 + loading.shaders * .3; $('loadbar').firstElementChild.style.transform = `scaleX(${p})`; $('loadbar').setAttribute('aria-valuenow', Math.round(p * 100));
+}
 async function boot() {
-  const gpu = await GPU.create(canvas), T0 = performance.now(), worldP = World.create(gpu, CONTROL, m => $('load').firstElementChild.textContent = m, { sculpt, sideTrails: SIDE_TRAILS });
-  const ready = worldP.then(world => { const course = new Course(world.piste); $('load').firstElementChild.textContent = 'Compiling shaders'; return { world, course, statics: buildProps(world, course) }; });
-  const R = await Renderer.create(gpu, ready, { mobile, budget: num('budget', 11), lod: num('lod', mobile ? 5.5 : 4.2), adaptive: !qs.has('fixed') && !manual }), { world, course } = await ready;
+  const gpu = await GPU.create(canvas), T0 = performance.now(), worldP = World.create(gpu, CONTROL, (label, value) => progress('world', value, label), { sculpt, sideTrails: SIDE_TRAILS });
+  const ready = worldP.then(world => { const course = new Course(world.piste); const statics = buildProps(world, course); progress('world', 1, 'Compiling shaders'); return { world, course, statics }; });
+  const R = await Renderer.create(gpu, ready, { mobile, progress: v => progress('shaders', v), budget: num('budget', 11), lod: num('lod', mobile ? 5.5 : 4.2), adaptive: !qs.has('fixed') && !manual }), { world, course } = await ready;
   let mode = qs.get('mode') ?? 'cine', t = num('t', 0), last = 0, hud = !qs.has('nohud'), paused = false, cut = true, lights = qs.has('lights'), lastCam;
   const rider = new Rider(world, course), chase = new Chase(), fly = new Fly(), keys = new Set(), inp = { x: 0, y: 0, mx: 0, my: 0 }, touch = { x: 0, brake: false, jump: false };
   // Budget pixels across both orientations. A height cap alone undersamples
@@ -27,7 +33,15 @@ async function boot() {
     resize(maxLines);
   };
   addEventListener('resize', size); size();
-  R.onOverload = () => { if (R.h > minLines) resize(Math.max(minLines, R.h * .87)); };
+  // Integrated and software GPUs start low and climb if they can, rather than opening with a slideshow.
+  const info = gpu.adapter.info ?? {};
+  if (!manual && !qs.has('fixed') && (info.isFallbackAdapter || /intel/i.test(info.vendor ?? '') || !gpu.timer.on)) resize(Math.max(minLines, Math.min(maxLines, 720 * Math.sqrt(16 / 9 / aspect))));
+  // Returns false once there are no more pixels to give up.
+  R.onOverload = (scale = .87) => {
+    const floor = R.lite ? Math.min(minLines, even(minLines * .75)) : minLines;
+    if (R.h <= floor) return false;
+    resize(Math.max(floor, R.h * scale));
+  };
   R.onHeadroom = () => { if (R.h < maxLines) resize(Math.min(maxLines, R.h / .87)); };
   R.lights = lights && manual ? 1 : 0; // otherwise fades in once the bulbs have compiled
   const setLights = on => { lights = on; $('lights').setAttribute('aria-pressed', on); };

@@ -83,7 +83,7 @@ struct BO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) @
   var e: u32; if(BIN==0u){e=nearT[ii];}else{e=list[BIN_OFF[BIN]+ii];}
   let tr=unpackTree(e,trees[e]); let on=lightsOn(tr.p); if(on<=0.){return o;}
   // Longer strings as the tree grows on screen; the newest bulbs fade in
-  let want=clamp(treePx(V,tr)/V.pixelScale*.7,12.,f32(BULBS[BIN])); let fade=saturate((want-f32(k))/(want*.25)); if(fade<=0.){return o;}
+  let want=clamp(treePx(V,tr)/V.pixelScale*select(.7,.4,V.mobile>.5),8.,f32(BULBS[BIN])); let fade=saturate((want-f32(k))/(want*.25)); if(fade<=0.){return o;}
   let c=clumps[VARIANTS*FULL+tr.v*MID+k]; if((c.k>>31u)==1u){return o;}
   let out=normalize(vec3f(c.pos.x,.4,c.pos.z)); let q=(c.pos+c.dir*c.len*.4+out*.10)*tr.s; let cs=vec2f(cos(tr.rot),sin(tr.rot));
   var w=tr.p+vec3f(cs.x*q.x-cs.y*q.z,q.y,cs.y*q.x+cs.x*q.z); let toE=F.eye.xyz-w; let d=length(toE);

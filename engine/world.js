@@ -7,7 +7,7 @@ export class World {
   /** sculpt(world, piste, trackRows) may edit heights and pisteMask before upload; sideTrails are extra narrow runs: { path: points | world => points, width, stand: grow trees along it even on steep ground }. */
   static async create(gpu, controlPoints, log = () => {}, { sculpt, sideTrails = [] } = {}) {
     const w = new World(), { device, queue } = gpu; w.gpu = gpu;
-    log('Raising mountains');
+    log('Raising mountains', .05);
     const N = HRES, size = N * N * 4, S = GPUBufferUsage;
     const bandH = 512, hb = gpu.buffer(N * bandH * 4, S.STORAGE | S.COPY_SRC), rb = gpu.buffer(size, S.COPY_DST | S.MAP_READ), ub = gpu.buffer(16, S.UNIFORM | S.COPY_DST);
     const L = gpu.layout([{ visibility: 4, buffer: { type: 'storage' } }, { visibility: 4, buffer: {} }]);
@@ -18,7 +18,8 @@ export class World {
       e.copyBufferToBuffer(hb, 0, rb, y * N * 4, N * bandH * 4); queue.submit([e.finish()]);
     }
     await rb.mapAsync(1); w.heights = new Float32Array(rb.getMappedRange().slice(0)); rb.destroy(); hb.destroy();
-    log('Grooming the run');
+    log('Grooming the run', .4);
+    await new Promise(r => { requestAnimationFrame(() => setTimeout(r)); setTimeout(r, 50); }); // paint before the CPU work below
     const main = carve(w, controlPoints, { keepTrack: !!sculpt });
     w.piste = main.piste;
     for (const { path, width = 9, stand } of sideTrails) {
@@ -41,7 +42,7 @@ export class World {
     w.heightTex = upload(w.heights, 'height');
     const pisteTex = upload(w.pisteMask, 'piste');
     w.pisteMask = null;
-    log('Baking light');
+    log('Baking light', .8);
     const mips = Math.log2(N) + 1 | 0;
     w.normalTex = gpu.texture(N, N, 'rg16float', T.TEXTURE_BINDING | T.RENDER_ATTACHMENT, { mips, label: 'slope' });
     w.maskTex = gpu.texture(N, N, 'rgba8unorm', T.TEXTURE_BINDING | T.RENDER_ATTACHMENT, { mips, label: 'mask' });
@@ -55,7 +56,7 @@ export class World {
       p.setPipeline(ps); p.setBindGroup(0, sbg); p.setScissorRect(0, y, N, 512); p.draw(3); p.end(); queue.submit([e.finish()]);
     }
     { const e = device.createCommandEncoder(); for (const [t, pl] of [[w.normalTex, pn], [w.maskTex, pm]]) for (let l = 1; l < mips; l++) { const p = e.beginRenderPass({ colorAttachments: [{ view: one(t, l), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(pl); p.setBindGroup(0, gpu.group(sL, [one(t, l - 1)])); p.draw(3); p.end(); } queue.submit([e.finish()]); }
-    log('Planting trees');
+    log('Planting trees', .88);
     w.tiles = gpu.buffer(TILES * TILES * 16, S.STORAGE | S.COPY_SRC, 'tiles'); w.trees = gpu.buffer(TILES * TILES * SLOTS * 8, S.STORAGE | S.COPY_SRC, 'trees');
     const pL = gpu.layout([{ visibility: 4, texture: { sampleType: 'unfilterable-float' } }, { visibility: 4, texture: {} }, { visibility: 4, buffer: { type: 'storage' } }, { visibility: 4, buffer: { type: 'storage' } }, { visibility: 4, texture: { sampleType: 'unfilterable-float' } }]);
     const pp = await gpu.compute(gpu.module(placeWGSL, 'place'), 'place', [pL]);

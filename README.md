@@ -84,7 +84,7 @@ Desktop rendering gradually thins trees below 2.3 pixels of estimated height. Th
 
 On touch devices, the renderer uses a smaller shadow map and terrain grid, draws fewer distant trees with subpixel crowns, and reduces branch detail as the short edge drops toward 540 pixels.
 
-A controller watches GPU time and adjusts clump size to stay inside the budget. If the GPU is still about to miss 60 fps, it lowers the resolution, and raises it again once there is room.
+A controller watches GPU time and adjusts clump size to stay inside the budget. If the GPU is still about to miss 60 fps, it lowers the resolution, and raises it again once there is room. If the lowest resolution is still too slow, it also thins distant trees and bulbs. Browsers without GPU timestamps are timed by how long each frame takes to complete, and they start at a lower resolution, as do Intel and software GPUs.
 
 ## 📁 Layout
 

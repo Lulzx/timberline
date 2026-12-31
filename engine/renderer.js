@@ -62,6 +62,7 @@ export class Renderer {
     this.bloomFormat = device.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : HDR;
     const post = (entryPoint, format, blend) => rp({ layout: pl(L.post), vertex: { module: mod.post, entryPoint: 'vs' }, fragment: { module: mod.post, entryPoint, targets: [{ format, blend }] } });
     set('taa', post('taa', HDR)); set('down', post('down', this.bloomFormat)); set('up', post('upb', this.bloomFormat, { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: {} })); set('final', post('final_', gpu.format));
+    let done = 0; for (const j of jobs) j.then(() => this.opts.progress?.(++done / jobs.length), () => {});
     const [{ world, statics }] = await Promise.all([ready, ...jobs]); this.world = world;
     Promise.all(bulbs.map(f => f())).then(() => this.bulbsReady = true, e => console.error(e));
     this.frameBG = gpu.group(L.frame, [this.frameU, world.heightTex.createView(), world.normalTex.createView(), world.maskTex.createView(), this.noise.createView(), this.samp, this.cmp, this.shadowT.createView(), this.shadowW.createView()]);
@@ -94,7 +95,7 @@ export class Renderer {
   #writeView(s, o) {
     s.tileGroups = Math.ceil((o.tiles ? o.tiles[1] - o.tiles[0] : TILES * TILES) / 64);
     const f = new Float32Array(s.ud), u = new Uint32Array(s.ud); f.set(o.vp, 0); f.set(o.prevVp ?? o.vp, 16); o.planes.forEach((p, i) => f.set(p, 32 + i * 4)); f.set([...o.eye, o.ortho ? 1 : 0], 48); f.set([...o.right, 0], 52); f.set([...o.up, 0], 56); f.set([...o.fwd, 0], 60);
-    f.set([o.focal, o.tgt, o.occ ? 1 : 0, NEARZ], 64); u.set([o.tiles?.[0] ?? 0, o.tiles?.[1] ?? TILES * TILES, 0, 0], 68); f.set([this.hz?.w ?? 1, this.hz?.h ?? 1, o.scale ?? 1, this.opts.mobile && !o.ortho ? 1 : 0], 72); this.gpu.queue.writeBuffer(s.u, 0, s.ud);
+    f.set([o.focal, o.tgt, o.occ ? 1 : 0, NEARZ], 64); u.set([o.tiles?.[0] ?? 0, o.tiles?.[1] ?? TILES * TILES, 0, 0], 68); f.set([this.hz?.w ?? 1, this.hz?.h ?? 1, o.scale ?? 1, (this.opts.mobile || this.lite) && !o.ortho ? 1 : 0], 72); this.gpu.queue.writeBuffer(s.u, 0, s.ud);
   }
   #cull(enc, s, name) {
     enc.clearBuffer(s.cnt); const p = enc.beginComputePass({ timestampWrites: this.gpu.timer.pass(name) }), run = (k, bg, ind, off) => { p.setPipeline(this.P[k]); p.setBindGroup(0, bg); ind ? p.dispatchWorkgroupsIndirect(ind, off) : p.dispatchWorkgroups(k === 'cullTiles' ? s.tileGroups : 1); };
@@ -227,23 +228,37 @@ export class Renderer {
     const onGpu = this.onGpu, frame = this.frame, lod = this.lod, slices = this.stats.shadowSlices;
     gpu.timer.read((ms, passes) => {
       onGpu?.(ms, { frame, lod, width: W, height: H, slices, terrainTris: tp.tris, passes });
-      this.#budget(ms);
+      this.#budget(ms, W);
     });
+    // Without timestamp queries, time the queue instead: the wait from submission to completion, one frame at a time.
+    if (!gpu.timer.on && !this.waiting) { this.waiting = true; const t0 = performance.now(); queue.onSubmittedWorkDone().then(() => { this.waiting = false; this.#budget(performance.now() - t0, W); }); }
     if (sb) sb.mapAsync(1).then(() => { const c = new Uint32Array(sb.getMappedRange().slice(0)); sb.unmap(); this.statPool.push(sb); const bins = BINS.map((b, i) => Math.min(c[2 + i], b.cap)); Object.assign(this.stats, { visible: c.subarray(3, 9).reduce((sum, n) => sum + n, c[1]), occluded: c[10], near: c[1], bins, overflow: BINS.some((b, i) => c[2 + i] > b.cap) || c[1] > NEAR_CAP || c[0] > CHUNK_CAP, tris: bins.reduce((s, n, i) => s + n * BINS[i].tris, 0) + tp.tris }); }).catch(() => {});
     this.hasDepth = o.occlusion; this.prevDepthVp = vp; this.prevVp = vpN; this.valid = true; this.frame++;
   }
-  /** Holds the frame budget by trading clump size (pixels) for time. Tracks the 85th percentile of recent frames. */
-  #budget(ms) {
-    this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms; if (!this.opts.adaptive || this.frame < (this.opts.mobile ? 30 : 90)) return; // load-time contention is not a signal
-    const h = this.recent ??= []; h.push(ms); if (h.length > 30) h.shift(); const peak = [...h].sort((a, b) => a - b)[h.length * .85 | 0];
-    const e = peak / (this.opts.budget * .93); this.lod = clamp(this.lod * (e > 1 ? 1 + Math.min(e - 1, .5) * .06 : e < .9 ? 1 - (.9 - e) * .08 : 1), 3, 6.5);
+  /**
+   * Holds the frame budget by trading clump size (pixels), then resolution, then
+   * (in `lite` mode) distant trees and bulbs. Tracks the 85th percentile of recent
+   * frames. Everything is measured in time, so slow devices do not react slowly.
+   */
+  #budget(ms, width) {
+    this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms;
+    const now = performance.now(), dt = clamp(now - (this.budgetAt ?? now), 0, 250); this.budgetAt = now; this.budgetFrom ??= now;
+    // Load-time contention is not a signal, nor are frames submitted before a resize
+    if (!this.opts.adaptive || now - this.budgetFrom < (this.opts.mobile ? 700 : 1500) || width !== this.w) return;
+    const { budget, mobile } = this.opts, h = this.recent ??= [];
+    h.push({ ms, now }); while (h.length > 30 || (h.length > 5 && now - h[0].now > 600)) h.shift(); if (h.length < 5) return;
+    const peak = h.map(x => x.ms).sort((a, b) => a - b)[h.length * .85 | 0], e = peak / (budget * .93), rate = clamp(dt / 16.7, .25, 8), coarsest = this.lite ? 9 : 6.5;
+    this.lod = clamp(this.lod * (e > 1 ? 1 + Math.min(e - 1, .5) * .06 : e < .9 ? 1 - (.9 - e) * .08 : 1) ** rate, 3, coarsest);
     // Coarsest acceptable detail and still about to miss 60 fps: give up pixels. Merely being over budget is not enough,
     // because a lightly loaded GPU lowers its clock and its times barely fall with resolution.
-    // On a phone at 30 fps, waiting 90 frames per resolution step takes
-    // three seconds. One second of sustained overload is enough.
-    this.hot = this.lod >= 6.5 && peak > Math.max(15.5, this.opts.budget * 1.05) ? (this.hot ?? 0) + 1 : 0; if (this.hot > (this.opts.mobile ? 30 : 90)) { this.hot = 0; h.length = 0; if ((this.calm ?? 1e9) < 400) this.patience = Math.min((this.patience ?? 300) * 2, 4800); this.calm = 0; this.onOverload?.(); }
-    // Comfortable for a while: ask for resolution back, waiting longer each time a raise did not hold
-    else if ((this.calm = (this.calm ?? 0) + 1) > (this.patience ?? 300) && peak < Math.max(14, this.opts.budget)) { this.calm = 0; h.length = 0; this.onHeadroom?.(); }
+    // The further over, the sooner and larger the step.
+    this.hot = this.lod >= coarsest && peak > Math.max(15.5, budget * 1.05) ? (this.hot ?? 0) + dt : 0;
+    if (this.hot > (peak > 25 ? 500 : mobile ? 1000 : 1500)) {
+      this.hot = 0; h.length = 0; if ((this.calm ?? 1e9) < 6700) this.patience = Math.min((this.patience ?? 5000) * 2, 80000); this.calm = 0;
+      if (this.onOverload?.(clamp(Math.sqrt(14 / peak), .6, .87)) === false) this.lite = true;
+    }
+    // Comfortable for a while: ask for quality back, waiting longer each time a raise did not hold
+    else if ((this.calm = (this.calm ?? 0) + dt) > (this.patience ?? 5000) && peak < Math.max(14, budget)) { this.calm = 0; h.length = 0; if (this.lite && this.lod < 6.5) this.lite = false; else if (!this.lite) this.onHeadroom?.(); }
   }
 }
 const dynBuf = (g, n) => g.buffer(n, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);

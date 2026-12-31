@@ -2,14 +2,14 @@
 <style>
 html,body{margin:0;height:100%;background:#1c1a2b;overflow:hidden;font:12px/1.5 ui-sans-serif,system-ui,sans-serif;color:#f4ece6}
 #view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
-#load{position:fixed;inset:0;display:grid;place-items:center;font-size:15px;pointer-events:none}#load p{max-width:34em;padding:0 24px;text-align:center}
+#load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;font-size:15px;pointer-events:none}#load p{max-width:34em;margin:0;padding:0 24px;text-align:center}#loadbar{width:220px;height:4px;background:#ffffff26;border-radius:2px;overflow:hidden}#loadbar i{display:block;height:100%;background:#f3b27a;transform:scaleX(0);transform-origin:left;transition:transform .25s ease-out}
 #ui[hidden]{display:none}#panel{position:fixed;top:max(14px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));width:172px;padding:12px 14px;background:#17152699;border-radius:8px;font-variant-numeric:tabular-nums;pointer-events:none}
 #ms{font-size:30px;line-height:1;font-weight:600}#track{position:relative;height:4px;margin:9px 0 10px;background:#ffffff26;border-radius:2px}#bar{height:100%;background:#f3b27a;border-radius:2px}#budget{position:absolute;top:-3px;width:2px;height:10px;background:#fff}
 dl{display:grid;grid-template-columns:1fr auto;gap:1px 8px;margin:0}dt{opacity:.72}dd{margin:0;text-align:right}
 #foot{position:fixed;left:0;right:0;bottom:max(14px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;text-shadow:0 1px 3px #000a}
 #modes{display:flex;gap:4px;padding:4px;background:#17152699;border-radius:8px;pointer-events:auto}button{font:inherit;color:inherit;background:none;border:0;border-radius:5px;padding:8px 14px;cursor:pointer}button[aria-pressed=true]{background:#f4ece6;color:#1c1a2b}button:focus-visible{outline:2px solid #f3b27a}
 @media(max-width:600px){#panel{width:132px;padding:9px 11px}#ms{font-size:22px}}
-</style></head><body><canvas id="view"></canvas><div id="load"><p>Starting</p></div>
+</style></head><body><canvas id="view"></canvas><div id="load"><p>Starting</p><div id="loadbar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div></div>
 <div id="ui" hidden><div id="panel"><div><span id="ms">–</span> ms GPU</div><div id="track"><div id="bar"></div><div id="budget"></div></div><dl id="stats"></dl></div>
 <div id="foot"><span id="help"></span><div id="modes"><button data-m="cine">Flight</button><button data-m="ride">Ride</button><button data-m="fly">Explore</button><button id="lights" title="Christmas lights (L)">Lights</button></div></div></div>
 <script type="module" src="game/main.js"></script></body></html>
