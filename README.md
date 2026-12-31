@@ -6,7 +6,7 @@ A WebGPU engine and snowboarding demo with zero runtime dependencies.
 
 ### 🏔️ [Try it live → trees.lulzx.com](https://trees.lulzx.com)
 
-![A winding ski run through a snowy valley at sunset, seen from a high spur](docs/opening.jpg)
+![A winding ski run through a snowy valley at sunset, seen from a cliff-edged ridge with long tree shadows](docs/opening.jpg)
 
 | 🏂 On the run | 🌲 Over the forest | ❄️ Up close |
 |---|---|---|
@@ -30,13 +30,13 @@ Measured over the full 30-second flight on an Apple M4 Pro in Chrome at 1920×10
 
 | | |
 |---|---|
-| 🌲 Trees in the world | 5.15 million, across 10 × 10 km |
-| 👀 Trees drawn per frame | 504k typical, about 1.36M in the widest views |
+| 🌲 Trees in the world | 5.05 million, across 10 × 10 km |
+| 👀 Trees drawn per frame | about 500k typical, 1.4M in the widest views |
 | ⏱️ GPU time per frame | 8.7 ms median, 10.6 ms at the 95th percentile |
 | 🎯 Frames over the 11 ms budget | 2.3% |
 | 🎞️ Frame rate | 60 fps, slowest frame 16.8 ms |
 
-Results vary with power and load. In the worst runs on a busy laptop, 10–15% of frames went over budget. Below 20% battery, browser frames dropped to 30 fps, which matches Chrome's Energy Saver.
+The timings are from the build just before the opening ridge was reshaped, and will be measured again on mains power. Results vary with power and load. In the worst runs on a busy laptop, 10–15% of frames went over budget. Below 20% battery, browser frames dropped to 30 fps, which matches Chrome's Energy Saver.
 
 ## 🎮 Controls
 

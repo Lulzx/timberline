@@ -126,5 +126,5 @@ fn hash(p: vec2f) -> f32 { let q=fract(vec3f(p.xyx)*.1031); let r=q+dot(q,q.yzx+
   if(F.misc.w>.5&&l>1.&&c0.a>.5){ let j=hash(i.pos.xy+F.misc.y%17.*7.3)-.5; var s=c; var w=1.; for(var k=0;k<9;k++){ let t=(f32(k)+.5+j)/9.-.5; let q=textureSampleLevel(A,smp,i.uv+v*t,0.); s+=q.rgb*q.a; w+=q.a; } c=s/w; }
   let e=i.uv-.5; let ca=e*dot(e,e)*.006; c.r=mix(c.r,textureSampleLevel(A,smp,i.uv+ca+v*.2*(hash(i.pos.yx)-.5),0.).r,.5*step(l,2.)); 
   c+=(textureSampleLevel(B,smp,i.uv,0.).rgb-c)*.10; c*=1.-dot(e,e)*.62;
-  c=aces(c*.80); let y=dot(c,vec3f(.3,.59,.11)); c=mix(vec3f(y),c,1.06); c=pow(c,vec3f(1./2.2)); c=mix(c,vec3f(.27,.22,.36),.05*(1.-y)); c+=(hash(i.pos.xy+F.misc.y%31.)-.5)*.016; return vec4f(c,1.); }
+  c=aces(c*.80); let y=dot(c,vec3f(.3,.59,.11)); c=max(mix(vec3f(y),c,1.20),vec3f(0.)); c=pow(c,vec3f(1./2.2)); c=mix(c,c*c*(3.-2.*c),.28); c=mix(c,vec3f(.12,.16,.42),.07*(1.-y)*(1.-y)); c+=(hash(i.pos.xy+F.misc.y%31.)-.5)*.016; return vec4f(c,1.); }
 `;

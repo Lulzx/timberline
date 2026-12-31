@@ -12,7 +12,7 @@ export const heightWGSL = wgslConfig + noise + /* wgsl */`
 @group(0) @binding(1) var<uniform> band: vec4u;
 fn peak(p: vec2f, c: vec2f, r: f32, h: f32, w: vec2f) -> vec2f { let q=p-c+w; let m=max(1.-length(q)/r,0.); return vec2f(h*(pow(m,1.55)*.8+m*.2), m); }
 // Foreground spur of the opening shot: x = distance along, y = signed offset to its right
-fn spurUV(p: vec2f) -> vec2f { let a=vec2f(-255.,1760.); let b=vec2f(375.,590.); let d=normalize(b-a); let q=p-a; return vec2f(dot(q,d)/length(b-a),dot(q,vec2f(-d.y,d.x))); }
+fn spurUV(p: vec2f) -> vec2f { let a=vec2f(-375.,1540.); let b=vec2f(255.,370.); let d=normalize(b-a); let q=p-a; return vec2f(dot(q,d)/length(b-a),dot(q,vec2f(-d.y,d.x))); }
 fn base(p: vec2f) -> vec2f {
   let w=vec2f(fbm(p/1500.+3.1,4),fbm(p/1500.+41.7,4))*620.;
   var h=300.+p.y*.085+fbm(p/1700.+7.,5)*210.+fbm(p/420.+2.,3)*34.;
@@ -24,7 +24,7 @@ fn base(p: vec2f) -> vec2f {
   // Right-hand ridge the run starts from
   let rx=abs(p.x-(3150.+280.*sin(p.y/1000.))+w.x*.35)/1850.; let rz=smoothstep(-2100.,900.,p.y);
   let rr=max(1.-rx,0.)*rz; h+=980.*rr*rr*(3.-2.*rr)+(ridged(p/700.+1.,5)-.45)*170.*smoothstep(.45,.95,rr); rock=max(rock,rr*.75);
-  { let u=spurUV(p+vec2f(fbm(p/90.+4.,3),0.)*26.); let env=smoothstep(-.55,.1,u.x)*(1.-smoothstep(.50,1.02,u.x)); h+=env*300.*smoothstep(-120.,-22.,u.y)*(1.-smoothstep(120.,1000.,u.y)); }
+  { let u=spurUV(p+vec2f(fbm(p/90.+4.,3),0.)*26.); let env=smoothstep(-.55,.1,u.x)*(1.-smoothstep(.50,.90,u.x)); let cl=smoothstep(-118.,-12.,u.y); h+=env*300.*pow(cl,1.5)*(1.-smoothstep(120.,1000.,u.y)); }
   { let q=p-vec2f(1640.,60.)+w*.22; let m=max(1.-length(q*vec2f(1.,.82))/1120.,0.); h+=1150.*m*m*(2.1-1.1*m); }
   { let q=p-vec2f(-130.,-260.)+w*.05; let m=max(1.-length(q*vec2f(1.,.8))/250.,0.); h+=170.*m; rock=max(rock,m*.8); }
   let e=smoothstep(3300.,5000.,max(abs(p.x),abs(p.y))); h+=e*(330.+fbm(p/900.+77.,5)*420.);
@@ -47,7 +47,7 @@ export const surfaceWGSL = wgslConfig + noise + /* wgsl */`
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.,0.,1.); }
 fn H(c: vec2i) -> f32 { return textureLoad(hT,clamp(c,vec2i(0),vec2i(HRES-1)),0).x; }
 fn Hb(p: vec2f) -> f32 { let g=clamp((p+HALF)/CELL,vec2f(0),vec2f(f32(HRES)-1.001)); let i=vec2i(g); let f=fract(g); return mix(mix(H(i),H(i+vec2i(1,0)),f.x),mix(H(i+vec2i(0,1)),H(i+vec2i(1,1)),f.x),f.y); }
-fn spurUV(p: vec2f) -> vec2f { let a=vec2f(-255.,1760.); let b=vec2f(375.,590.); let d=normalize(b-a); let q=p-a; return vec2f(dot(q,d)/length(b-a),dot(q,vec2f(-d.y,d.x))); }
+fn spurUV(p: vec2f) -> vec2f { let a=vec2f(-375.,1540.); let b=vec2f(255.,370.); let d=normalize(b-a); let q=p-a; return vec2f(dot(q,d)/length(b-a),dot(q,vec2f(-d.y,d.x))); }
 struct O { @location(0) n: vec2f, @location(1) m: vec4f }
 @fragment fn fs(@builtin(position) q: vec4f) -> O {
   let c=vec2i(q.xy); let p=vec2f(c)*CELL-HALF; let h=H(c);
@@ -62,8 +62,10 @@ struct O { @location(0) n: vec2f, @location(1) m: vec4f }
   var f=1.-smoothstep(880.,1120.,alt);
   f*=1.-smoothstep(.62,.86,length(wide)+n*.2);
   f*=1.-smoothstep(.16,.24,big-.02+n*.12);
-  { let q=fbm(p/170.+63.,3)+fbm(p/900.+13.,2)*.8; f*=1.-smoothstep(.27,.33,q)*step(p.y,300.); }   // valley glades
-  { let u=spurUV(p); f*=1.-(1.-smoothstep(34.,66.,abs(u.y-14.)+n*34.+fbm(p/24.+17.,2)*46.))*step(-.2,u.x)*step(u.x,1.05); }
+  { let q=fbm(p/170.+63.,3)+fbm(p/900.+13.,2)*.8; f*=1.-smoothstep(.27,.33,q+.05*(1.-smoothstep(900.,1300.,length(p-vec2f(-250.,500.)))))*step(p.y,1150.); }   // valley glades
+  // Opening-shot ridge: bare crest and near snowfield; the forest starts at a ragged front facing the camera, so its shadows rake towards it
+  { let u=spurUV(p); let v=u.y+n*30.+fbm(p/24.+17.,2)*34.; let crest=1.-smoothstep(24.,44.,abs(v-8.)); let m=vec2f(u.x*1329.,u.y); let front=(1.-smoothstep(440.,462.,m.x+n*46.+fbm(p/30.+3.,2)*40.-max(m.y-60.,0.)*.35))*step(-40.,v)*(1.-smoothstep(330.,380.,v));
+    let near=1.-smoothstep(14.,30.,length((m-vec2f(405.,92.))*vec2f(1.,.62))+n*20.); let field=front*(1.-near); f*=mix(1.,.50+.5*smoothstep(-.1,.25,fbm(p/27.+51.,2)),step(0.,u.x)*step(u.x,.75)*step(-10.,v)); f*=1.-max(crest,field)*step(-.2,u.x)*step(u.x,1.05); }
   // Stands along ledge roads (packed below -2) grow in clumps whatever the slope
   { let st=saturate(-textureLoad(hT,c,0).y-2.); f=max(f,st*.55*smoothstep(.02,.30,fbm(p/64.+71.,3))); if(textureLoad(hT,c,0).y<-1.9){ rock*=.6*smoothstep(.12,.32,n); } }
   f*=1.-smoothstep(.02,.5,piste+n*.25*step(.001,piste));

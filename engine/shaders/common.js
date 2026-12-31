@@ -80,10 +80,10 @@ struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f
 const SUNC=vec3f(2.25,1.50,1.13); const SKYC=vec3f(.080,.108,.228); const BOUNCE=vec3f(.10,.085,.10);
 const NEEDLE=vec3f(.021,.025,.020); const SNOW=vec3f(.86,.85,.86);
 fn skyColor(d: vec3f) -> vec3f { let s=normalize(SUN.xz); let hz=normalize(d.xz+vec2f(1e-5)); let a=saturate(dot(hz,s)*.5+.5); let y=max(d.y,0.);
-  let horizon=mix(vec3f(.49,.31,.31),vec3f(.87,.46,.29),pow(a,2.8)); let top=mix(vec3f(.33,.24,.29),vec3f(.45,.255,.265),a*a); var c=mix(horizon,top,1.-exp(-y*3.4));
+  let horizon=mix(vec3f(.47,.32,.37),vec3f(.87,.46,.29),pow(a,2.8)); let top=mix(vec3f(.33,.25,.35),vec3f(.45,.255,.265),a*a); var c=mix(horizon,top,1.-exp(-y*3.4));
   let g=max(dot(d,SUN),0.); c+=vec3f(1.,.52,.24)*(pow(g,8.)*.08+pow(g,90.)*.16); return c; }
 fn fogged(c: vec3f, p: vec3f) -> vec3f { let v=p-F.eye.xyz; let l=length(v); let d=v/l; let low=exp(-max(p.y-250.,0.)/420.); let g=pow(max(dot(normalize(d.xz),normalize(SUN.xz)),0.),4.);
-  let k=1.-exp(-l*(.000030+.000045*low+.00003*g*low)); let f=skyColor(vec3f(d.x,.02,d.z))*mix(vec3f(.50,.62,.98),vec3f(.92,.84,.80),g); return mix(c,f,k); }
+  let k=1.-exp(-l*(.000022+.000034*low+.000022*g*low)); let f=skyColor(vec3f(d.x,.02,d.z))*mix(vec3f(.42,.56,1.0),vec3f(.84,.76,.80),g); return mix(c,f,k); }
 fn layerOf(i: i32) -> i32 { return i32(select(select(F.lu.w,F.lr.w,i==1),F.eye.w,i==0)); }
 fn lightUV(p: vec3f) -> vec3f { return vec3f(dot(p,F.lr.xyz),dot(p,F.lu.xyz),dot(p,SUN)); }
 fn shadow1(p: vec3f, bias: f32) -> f32 { let l=lightUV(p);
