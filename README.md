@@ -76,6 +76,8 @@ URL options:
 5. 🌅 **Shadows.** Three cached levels follow the camera and refresh a slice at a time. A fourth map covers the whole world and is baked once.
 6. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
 
+The renderer uses the display’s pixel density up to about 1.44 megapixels on touch devices and 2.36 megapixels on desktop. Rotating a phone preserves the pixel budget. The `res` option overrides that budget with a height limit.
+
 A controller watches GPU time and adjusts clump size to stay inside the budget. If the GPU is still about to miss 60 fps, it lowers the resolution, and raises it again once there is room.
 
 ## 📁 Layout
@@ -91,7 +93,7 @@ tools/    dev server, benchmark, checks, screenshots
 These drive an installed copy of Google Chrome. Run `npm install` first.
 
 ```sh
-npm run bench                      # real-time flight with GPU percentiles
+npm run bench                      # startup time and real-time flight with GPU percentiles
 node tools/verify.mjs occlusion    # culling must not change the picture
 node tools/verify.mjs ride         # physics, collisions, kickers and rails
 node tools/recover.mjs             # resolution climbs back after an overload

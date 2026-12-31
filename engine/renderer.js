@@ -10,7 +10,7 @@ const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
 const CASCADES = [{ r: 42, tgt: 3.4, slices: 1 }, { r: 170, tgt: 3.2, slices: 4 }, { r: 650, tgt: 5, slices: 10 }];
 
 export class Renderer {
-  static async create(gpu, world, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, world, frame: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .7, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(); return r; }
+  static async create(gpu, world, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, world, frame: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .32, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(); return r; }
 
   async #init() {
     const { gpu, world } = this, { device } = gpu, S = GPUBufferUsage, T = GPUTextureUsage, VS = 1, FS = 2, CS = 4;
