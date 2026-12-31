@@ -11,13 +11,14 @@ export class Rider {
   step(dt, input) {
     const w = this.w; if (this.crash > 0) { this.crash -= dt; if (this.crash <= 0) { const s = this.c.nearest(this.pos[0], this.pos[2], -1).i * this.c.step; this.reset(s + 4); } this.vel = V.mul(this.vel, Math.exp(-dt * 4)); this.pos = V.add(this.pos, V.mul(this.vel, dt)); this.pos[1] = w.height(this.pos[0], this.pos[2]); return; }
     const h = w.height(this.pos[0], this.pos[2]), n = w.normal(this.pos[0], this.pos[2]), ground = this.pos[1] <= h + .05, sp = Math.hypot(this.vel[0], this.vel[2]);
-    this.yaw += input.x * dt * (ground ? 1.9 / (1 + sp * .018) : 2.6); this.lean += (input.x * clamp(sp / 22, .2, 1) * .75 - this.lean) * Math.min(1, dt * 7); this.crouch += ((input.jump ? 1 : input.tuck ? .85 : .35) - this.crouch) * Math.min(1, dt * 9);
+    this.yaw += input.x * dt * (ground ? 1.9 / (1 + sp * .018) : 2.6); this.lean += (input.x * clamp(sp / 22, .2, 1) * .75 - this.lean) * Math.min(1, dt * 7); this.crouch += ((input.jump ? 1 : input.tuck || input.boost ? .85 : .35) - this.crouch) * Math.min(1, dt * 9);
     this.vel[1] -= 9.81 * dt * (ground ? 1 : 1.35);
     if (ground) {
       const vn = V.dot(this.vel, n); if (vn < 0) this.vel = V.sub(this.vel, V.mul(n, vn));
       const f = V.norm([Math.cos(this.yaw), 0, Math.sin(this.yaw)]), side = [-f[2], 0, f[0]], vs = V.dot(this.vel, side); this.vel = V.sub(this.vel, V.mul(side, vs * Math.min(1, dt * 5.5))); this.slip = Math.abs(vs);
       const near = this.c.nearest(this.pos[0], this.pos[2], this.hint); this.hint = near.d < 150 ? near.i : -1; const off = near.d > this.c.half[near.i] + 4;
       const v = V.len(this.vel), drag = (input.brake ? 1.1 : 0) + (off ? .16 : .012) + v * v * (input.tuck ? .000012 : .00002) * 10; this.vel = V.mul(this.vel, Math.exp(-drag * dt)); if (v < 9 && !input.brake) this.vel = V.add(this.vel, V.mul(f, dt * 7));
+      if (input.boost && !input.brake) this.vel = V.add(this.vel, V.mul(f, dt * 12)); // air drag sets the top speed
       if (this.wasJump && !input.jump) { this.vel[1] += 6.2; this.pos[1] += .08; } this.wasJump = input.jump; this.air = 0;
     } else { this.air += dt; this.slip = 0; }
     this.pos = V.add(this.pos, V.mul(this.vel, dt)); const h2 = w.height(this.pos[0], this.pos[2]); if (this.pos[1] < h2) { if (this.air > .35) this.burst(14); this.pos[1] = h2; }

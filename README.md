@@ -43,7 +43,7 @@ GPU clocks, power settings and background load affect these results. Adaptive re
 | Mode | Key | What you do |
 |---|---|---|
 | 🎬 Flight | `1` | Watch the 30-second camera flight. `Space` pauses |
-| 🏂 Ride | `2` | `A`/`D` steer, `W` tuck, `S` brake, `Space` jump, `R` restart |
+| 🏂 Ride | `2` | `A`/`D` steer, `W` tuck, `Shift` boost, `S` brake, `Space` jump, `R` restart |
 | 🦅 Explore | `3` | `WASD` move, drag to look, `Q`/`E` down and up, `Shift` fast |
 
 `L` switches on blinking Christmas lights on every tree, in every mode. The scene eases to dusk while they are lit. `H` hides the panel. On a touchscreen, drag to steer and tap with a second finger to jump.
