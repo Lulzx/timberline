@@ -45,7 +45,8 @@ struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n
 fn out(p: P) -> VO { var o: VO; o.pos=clip(p.p); o.w=p.p; o.n=p.n; o.uv=p.uv; o.m=p.m; o.sh=0.; if(p.p.y>-9e4){ o.sh=terrainSun(p.base.xz+SUN.xz*6.); if(VSH&&o.sh>.01){o.sh*=shadow1(p.p,.35);} } return o; }
 @vertex fn vMesh(@builtin(vertex_index) v: u32,@builtin(instance_index) i: u32) -> VO { return out(meshVert(v,i)); }
 @vertex fn vFar(@builtin(vertex_index) v: u32,@builtin(instance_index) i: u32) -> VO { return out(farVert(v,i)); }
-fn lit(alb: vec3f, n: vec3f, sh: f32, ao: f32, wrap: f32) -> vec3f { let nl=max((dot(n,SUN)+wrap)/(1.+wrap),0.); return alb*(SUNC*nl*sh+(SKYC*(.62+.38*n.y)+BOUNCE*(.5-.5*n.y)*.5)*ao); }
+fn lit(alb: vec3f, n: vec3f, sh: f32, ao: f32, wrap: f32) -> vec3f { let nl=max((dot(n,SUN)+wrap)/(1.+wrap),0.); return alb*(sunC()*nl*sh+(skyC()*(.62+.38*n.y)+bounceC()*(.5-.5*n.y)*.5)*ao); }
+const GLOW=vec3f(1.,.50,.26);
 @fragment fn fMesh(i: VO,@builtin(front_facing) ff: bool) -> FOut {
   let rnd=fract(i.m.z); let d=distance(i.w,F.eye.xyz);
   let nz=textureSample(noiseT,smp,vec2f(i.uv.x*.16,i.uv.y*.10)+vec2f(rnd*7.31,rnd*3.17+i.m.w)); let ns=textureSample(noiseT,smp,vec2f(i.uv.x*.95,i.uv.y*.42)+rnd*5.);
@@ -59,11 +60,41 @@ fn lit(alb: vec3f, n: vec3f, sh: f32, ao: f32, wrap: f32) -> vec3f { let nl=max(
     let pillow=saturate(grow*1.25-ax*.35+(nz.z-.5)*.7+(i.m.x-.5)*.9+n.y*.25); s=mix(s,smoothstep(.30,.84,pillow),k*.65);
     let sl=(fract(ph)-.5)*2.; let side=normalize(cross(i.n,vec3f(0.,1.,0.))+vec3f(1e-4)); n=normalize(n+(side*sl*.55*sign(i.uv.y)+vec3f(0.,.30,0.)*(grow-.5))*k+vec3f(ns.x-.5,0.,ns.y-.5)*.5*k); } }
   let needle=NEEDLE*(.7+ns.w*1.1)*mix(vec3f(1.),vec3f(1.2,1.05,.85),i.m.w); let alb=mix(needle,SNOW,s*.82); var sh=i.sh; if(!VSH && sh>.01){sh*=shadow1(i.w+n*.05,.22);}
-  let ao=i.m.y*i.m.y; let c=lit(alb,n,sh*smoothstep(.02,.45,i.m.y),ao*.95+.05,mix(.05,.30,s)); return FOut(vec4f(fogged(c,i.w),1.)); }
+  let ao=i.m.y*i.m.y; var c=lit(alb,n,sh*smoothstep(.02,.45,i.m.y),ao*.95+.05,mix(.05,.30,s)); if(F.fx.x>0.){ c+=alb*GLOW*(.012+.05*ao)*lightsOn(i.w); } return FOut(vec4f(fogged(c,i.w),1.)); }
+// Bulbs on a silhouette: a jittered grid over the crown, with fewer rows as
+// the tree shrinks. Below a few pixels one blinking bulb stands for the string.
+fn farBulbs(y: f32, x: f32, dy: f32, seed: f32) -> vec3f {
+  let k0=u32(seed*4093.); let whole=bulbColor(seed,k0)*blink(seed,k0)*.20; let detail=1.-smoothstep(.16,.34,dy); if(detail<=0.){return whole;}
+  let rows=select(select(3.,5.,dy<.11),8.,dy<.06); let cols=max(1.,floor(rows*.55*(1.-y)+.6));
+  let g=vec2f((x*.5+.5)*cols,y*rows); let id=vec2u(max(g,vec2f(0.))); let k=id.x*3u+id.y*7u+k0; let h=fract(vec2f(f32(k)*.7548,f32(k)*.5698));
+  let q=fract(g)-.3-.4*h; return mix(whole,bulbColor(seed,k)*blink(seed,k)*1.5*exp(-dot(q,q)*22.),detail); }
 @fragment fn fFar(i: VO) -> FOut {
   let k=i.uv.y/max(1.-i.uv.x,.05); let side=vec3f(i.n.z,0.,-i.n.x); var n=normalize(vec3f(i.n.x,0.,i.n.z)*sqrt(max(1.-k*k*.8,.05))+side*k*.9+vec3f(0.,.42,0.));
   let nz=textureSample(noiseT,smp,vec2f(i.uv.y*.05,i.uv.x*.21)+vec2f(i.m.z*3.7,i.m.w)); n=normalize(n+vec3f(nz.x-.5,0.,nz.y-.5)*.8);
-  let s=smoothstep(.36,.70,nz.z+.04); let alb=mix(NEEDLE,SNOW,s*.66+.03); let c=lit(alb,n,i.sh*(.32+.36*i.uv.x),.34+.22*i.uv.x,.12); return FOut(vec4f(fogged(c,i.w),1.)); }
+  let s=smoothstep(.36,.70,nz.z+.04); let alb=mix(NEEDLE,SNOW,s*.66+.03); var c=lit(alb,n,i.sh*(.32+.36*i.uv.x),.34+.22*i.uv.x,.12);
+  if(F.fx.x>0.){ c+=farBulbs(i.uv.x,k,fwidth(i.uv.x),treeSeed(i.m.z,i.m.w))*lightsOn(i.w); } return FOut(vec4f(fogged(c,i.w),1.)); }
+`;
+/** Bulb sprites for near and mid trees, hung on the clumps that every detail level of a tree keeps. */
+export const bulbWGSL = viewWGSL + frameWGSL + treeVS + /* wgsl */`
+@group(1) @binding(6) var<storage,read> nearT: array<u32>;
+struct BO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) c: vec3f, @location(2) @interpolate(flat) core: vec2f }
+@vertex fn vBulb(@builtin(vertex_index) vi: u32,@builtin(instance_index) ii: u32) -> BO {
+  var o: BO; o.pos=vec4f(0.,0.,-1.,1.); let k=vi/3u;
+  var e: u32; if(BIN==0u){e=nearT[ii];}else{e=list[BIN_OFF[BIN]+ii];}
+  let tr=unpackTree(e,trees[e]); let on=lightsOn(tr.p); if(on<=0.){return o;}
+  // Longer strings as the tree grows on screen; the newest bulbs fade in
+  let want=clamp(treePx(V,tr)/V.pixelScale*.7,12.,f32(BULBS[BIN])); let fade=saturate((want-f32(k))/(want*.25)); if(fade<=0.){return o;}
+  let c=clumps[VARIANTS*FULL+tr.v*MID+k]; if((c.k>>31u)==1u){return o;}
+  let out=normalize(vec3f(c.pos.x,.4,c.pos.z)); let q=(c.pos+c.dir*c.len*.4+out*.10)*tr.s; let cs=vec2f(cos(tr.rot),sin(tr.rot));
+  var w=tr.p+vec3f(cs.x*q.x-cs.y*q.z,q.y,cs.y*q.x+cs.x*q.z); let toE=F.eye.xyz-w; let d=length(toE);
+  let ow=vec2f(cs.x*out.x-cs.y*out.z,cs.y*out.x+cs.x*out.z); if(dot(ow,normalize(toE.xz))<-.35){return o;}
+  w+=toE/d*min(.22,d*.1);
+  let f=V.lod.x/max(d,.5); let bulb=.05*f; let core=max(bulb,.85*V.pixelScale); let R=max(.36*f,2.2*V.pixelScale);
+  let p=array<vec2f,3>(vec2f(0.,2.),vec2f(-1.7320508,-1.),vec2f(1.7320508,-1.))[vi%3u];
+  o.pos=clip(w); o.pos=vec4f(o.pos.xy+p*R*2.*F.res.zw*o.pos.w,o.pos.zw); o.q=p; o.core=vec2f(R/core,pow(bulb/core,.35));
+  let seed=treeSeed(tr.rot,tr.tint); let fog=exp(-d*.00005); o.c=bulbColor(seed,k)*blink(seed,k)*fade*on*fog; return o; }
+@fragment fn fBulb(i: BO) -> FOut { let r=dot(i.q,i.q); if(r>=1.){discard;} let h=1.-r; let g=exp(-r*i.core.x*i.core.x);
+  return FOut(vec4f((i.c+vec3f(.12)*g*dot(i.c,vec3f(.4)))*(g*7.*i.core.y+h*h*h*.28),0.)); }
 `;
 export const terrainWGSL = viewWGSL + frameWGSL + /* wgsl */`
 override PATCH: f32 = 48.;
@@ -97,9 +128,11 @@ struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f }
   var sh=textureSampleBias(mT,smp,uv,1.6).w; if(sh>.01){ sh*=shadowSoft(i.w+n*.1,i.pos.xy); }
   // Rider's contact shadow: closest approach of the sun ray to a capsule
   { let q=F.rider.xyz-i.w; let t=dot(q,SUN); if(t>-.5&&t<14.&&F.rider.w>0.){ let v=q-SUN*t; sh*=smoothstep(.12,.55,length(v*vec3f(1.,.55,1.))); } }
-  let nl0=max(dot(n,SUN),0.); let nl=1.2*nl0/(1.+.8*nl0); let canopy=m.y*.55; var col=alb*(SUNC*nl*sh+SKYC*(.8+.2*n.y)*clamp(1.+1.5*dot(n.xz,normalize(SUN.xz)),.68,1.8)*(1.-canopy)+BOUNCE*.25*(1.-canopy));
+  let nl0=max(dot(n,SUN),0.); let nl=1.2*nl0/(1.+.8*nl0); let canopy=m.y*.55; var col=alb*(sunC()*nl*sh+skyC()*(.8+.2*n.y)*clamp(1.+1.5*dot(n.xz,normalize(SUN.xz)),.68,1.8)*(1.-canopy)+bounceC()*.25*(1.-canopy));
+  // Lit trees warm the snow around them, following the baked canopy density
+  if(F.fx.x>0.){ col+=alb*vec3f(1.,.50,.26)*m.y*.07*lightsOn(i.w); }
   // Snow glints
-  let gl=textureSample(noiseT,smp,p*2.7).w*textureSample(noiseT,smp,p*3.9+.37).w; if(near>.01&&rock<.5){ col+=SUNC*sh*near*smoothstep(.80,.92,gl)*.5; }
+  let gl=textureSample(noiseT,smp,p*2.7).w*textureSample(noiseT,smp,p*3.9+.37).w; if(near>.01&&rock<.5){ col+=sunC()*sh*near*smoothstep(.80,.92,gl)*.5; }
   return FOut(vec4f(fogged(col,i.w),1.)); }
 struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f }
 @vertex fn vsky(@builtin(vertex_index) i: u32) -> SO { let q=vec2f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.); return SO(vec4f(q,0.,1.),q); }
@@ -108,13 +141,13 @@ struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f }
 export const actorWGSL = viewWGSL + frameWGSL + /* wgsl */`
 struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec4f }
 @vertex fn vAct(@location(0) p: vec3f,@location(1) n: vec3f,@location(2) c: vec4f) -> VO { return VO(F.vp*vec4f(p,1.),p,n,c); }
-@fragment fn fAct(i: VO) -> FOut { let n=normalize(i.n); let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(i.c.rgb*(SUNC*max(dot(n,SUN),0.)*sh+SKYC*(.8+.3*n.y)),0.)); }
+@fragment fn fAct(i: VO) -> FOut { let n=normalize(i.n); let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(i.c.rgb*(sunC()*max(dot(n,SUN),0.)*sh+skyC()*(.8+.3*n.y)),0.)); }
 @fragment fn fProp(i: VO) -> FOut { var n=normalize(i.n); if(dot(n,F.eye.xyz-i.w)<0.){n=-n;} let nz=textureSample(noiseT,smp,i.w.xz*.21+i.w.y*.13); if(i.c.a>1.5){ return FOut(vec4f(fogged(i.c.rgb*2.6,i.w),1.)); }
   var alb=i.c.rgb*(.75+.5*nz.w); if(i.c.a>.5){ alb=mix(alb,SNOW,smoothstep(.30,.55,n.y+(nz.z-.5)*.5)); }
-  let sh=terrainSun(i.w.xz)*shadow1(i.w+n*.12,.25); return FOut(vec4f(fogged(alb*(SUNC*max(dot(n,SUN),0.)*sh+SKYC*(.75+.35*n.y)+BOUNCE*(.6-.4*n.y)),i.w),1.)); }
-@fragment fn fTrail(i: VO) -> FOut { let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(SNOW*(SUNC*.16*sh+SKYC*.72)*(.86+.3*i.c.r*i.c.r),i.c.a*(1.-smoothstep(.75,1.,abs(i.c.r)))*(1.-smoothstep(90.,320.,distance(i.w,F.eye.xyz))))); }
+  let sh=terrainSun(i.w.xz)*shadow1(i.w+n*.12,.25); return FOut(vec4f(fogged(alb*(sunC()*max(dot(n,SUN),0.)*sh+skyC()*(.75+.35*n.y)+bounceC()*(.6-.4*n.y)),i.w),1.)); }
+@fragment fn fTrail(i: VO) -> FOut { let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(SNOW*(sunC()*.16*sh+skyC()*.72)*(.86+.3*i.c.r*i.c.r),i.c.a*(1.-smoothstep(.75,1.,abs(i.c.r)))*(1.-smoothstep(90.,320.,distance(i.w,F.eye.xyz))))); }
 struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) a: f32, @location(2) l: vec3f }
-@vertex fn vPuff(@builtin(vertex_index) v: u32,@location(0) p: vec4f,@location(1) a: f32) -> SO { let q=vec2f(f32(v&1u),f32(v>>1u))*2.-1.; let w=p.xyz+normalize(F.right.xyz)*q.x*p.w+normalize(F.up.xyz)*q.y*p.w; let sh=terrainSun(p.xz)*shadow1(p.xyz,.3); return SO(F.vp*vec4f(w,1.),q,a,SNOW*(SUNC*.45*sh+SKYC*1.1)); }
+@vertex fn vPuff(@builtin(vertex_index) v: u32,@location(0) p: vec4f,@location(1) a: f32) -> SO { let q=vec2f(f32(v&1u),f32(v>>1u))*2.-1.; let w=p.xyz+normalize(F.right.xyz)*q.x*p.w+normalize(F.up.xyz)*q.y*p.w; let sh=terrainSun(p.xz)*shadow1(p.xyz,.3); return SO(F.vp*vec4f(w,1.),q,a,SNOW*(sunC()*.45*sh+skyC()*1.1)); }
 @fragment fn fPuff(i: SO) -> FOut { let r=1.-dot(i.q,i.q); if(r<=0.){discard;} return FOut(vec4f(i.l,r*r*i.a)); }
 `;
 export const postWGSL = viewWGSL.replace(/@group[^\n]*/g, '') + frameWGSL.replace(/@group\(0\) @binding\([1-8]\)[^\n]*\n/g, '').replace(/fn lightUV[\s\S]*?(?=struct FOut)/, '') + /* wgsl */`
@@ -145,8 +178,9 @@ fn tm(c: vec3f) -> vec3f { return c/(1.+max(c.r,max(c.g,c.b))); } fn itm(c: vec3
   h=tm(max(h/(w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y),vec3f(0)));
   // A subpixel tree or window can miss every sample in the current
   // neighborhood. Allow a small residual in tone-mapped history at distance.
-  let farWeight=1.-smoothstep(.0002,.0015,z);
-  let band=sd*(1.15+.45*farWeight)+.032*farWeight;
+  // At dusk that residual would leave bulb trails on the dark sky, so drop it there.
+  let farWeight=(1.-smoothstep(.0002,.0015,z))*select(1.,1.-F.fx.y,z<=0.);
+  let band=sd*(1.15+.45*farWeight)+.032*farWeight*(1.-.5*F.fx.y);
   h=clamp(h,m1-band,m1+band); let k=mix(.09-.025*farWeight,.35,1.-a); return vec4f(itm(mix(h,cur,k)),a); }
 @fragment fn down(i: SO) -> @location(0) vec4f { let t=1./vec2f(textureDimensions(A)); var c=vec3f(0); for(var k=0u;k<4u;k++){ let o=vec2f(f32(k&1u),f32(k>>1u))*2.-1.; let s=textureSampleLevel(A,smp,i.uv+o*t,0.).rgb; c+=min(s,vec3f(6.)); } return vec4f(c*.25,1.); }
 @fragment fn upb(i: SO) -> @location(0) vec4f { let t=1./vec2f(textureDimensions(A)); var c=vec3f(0); for(var k=0u;k<4u;k++){ let o=(vec2f(f32(k&1u),f32(k>>1u))*2.-1.)*.75; c+=textureSampleLevel(A,smp,i.uv+o*t,0.).rgb; } return vec4f(c*.25,.5); }

@@ -1,8 +1,8 @@
 import { WORLD, HRES, CELL, TILES, SUN, BINS, NEAR_CAP, CHUNK_CAP, CLUSTER, MID } from './config.js';
-import { V, mul4, viewFrom, perspInfRev, planesOf, rng, clamp } from './math.js';
+import { V, mul4, viewFrom, perspInfRev, planesOf, rng, clamp, smooth } from './math.js';
 import { buildTrees } from './treegen.js';
 import { cullWGSL, argsWGSL, hzbWGSL } from './shaders/common.js';
-import { depthWGSL, treeWGSL, terrainWGSL, actorWGSL, postWGSL } from './shaders/scene.js';
+import { depthWGSL, treeWGSL, bulbWGSL, terrainWGSL, actorWGSL, postWGSL } from './shaders/scene.js';
 
 const NEARZ = .3, HDR = 'rgba16float';
 const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
@@ -10,14 +10,14 @@ const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
 const CASCADES = [{ r: 42, tgt: 3.4, slices: 1, slack: .12 }, { r: 170, tgt: 3.2, slices: 4, slack: .16 }, { r: 650, tgt: 5, slices: 10, slack: .21 }];
 
 export class Renderer {
-  static async create(gpu, world, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, world, frame: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .32, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(); return r; }
+  static async create(gpu, world, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, world, frame: 0, lights: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .32, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(); return r; }
 
   async #init() {
     const { gpu, world } = this, { device } = gpu, S = GPUBufferUsage, T = GPUTextureUsage, VS = 1, FS = 2, CS = 4;
     const PATCH = this.patchSize = this.opts.mobile ? 32 : 48;
     const SH = this.shadowSize = this.opts.mobile ? 1024 : 2048;
     const trees = buildTrees(); this.clumps = gpu.bufferFrom(trees.clumps, S.STORAGE, 'clumps'); this.bounds = gpu.bufferFrom(trees.bounds, S.STORAGE, 'bounds');
-    this.frameU = gpu.buffer(352, S.UNIFORM | S.COPY_DST); this.fd = new Float32Array(88);
+    this.frameU = gpu.buffer(368, S.UNIFORM | S.COPY_DST); this.fd = new Float32Array(92);
     this.noise = makeNoise(gpu);
     this.samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: this.opts.mobile ? 2 : 8 });
     this.clampS = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -29,7 +29,7 @@ export class Renderer {
     const st = (v, w) => ({ visibility: v, buffer: { type: w ? 'storage' : 'read-only-storage' } }), un = v => ({ visibility: v, buffer: {} }), tex = (v, sampleType = 'float', viewDimension = '2d') => ({ visibility: v, texture: { sampleType, viewDimension } });
     const L = this.L = {
       frame: gpu.layout([un(VS | FS), tex(VS, 'unfilterable-float'), tex(FS), tex(VS | FS), tex(VS | FS), { visibility: VS | FS, sampler: {} }, { visibility: VS | FS, sampler: { type: 'comparison' } }, tex(VS | FS, 'depth', '2d-array'), tex(VS | FS, 'depth')], 'frame'),
-      empty: gpu.layout([]), tree: gpu.layout([un(VS), st(VS), st(VS), st(VS), st(VS), st(VS)], 'tree'),
+      empty: gpu.layout([]), tree: gpu.layout([un(VS), st(VS), st(VS), st(VS), st(VS), st(VS), st(VS)], 'tree'),
       cull: gpu.layout([un(CS), st(CS), st(CS), st(CS, 1), st(CS, 1), st(CS, 1), st(CS, 1), st(CS), tex(CS, 'unfilterable-float')], 'cull'), args: gpu.layout([st(CS), st(CS, 1)]),
       hz0: gpu.layout([tex(CS, 'depth'), { visibility: CS, storageTexture: { format: 'r32float' } }]), hz1: gpu.layout([tex(CS, 'unfilterable-float'), { visibility: CS, storageTexture: { format: 'r32float' } }]),
       post: gpu.layout([un(FS | VS), tex(FS), tex(FS), tex(FS, 'depth'), { visibility: FS, sampler: {} }]) };
@@ -37,7 +37,7 @@ export class Renderer {
     this.emptyBG = gpu.group(L.empty, []);
     // --- pipelines
     const pl = (...b) => device.createPipelineLayout({ bindGroupLayouts: b });
-    const mod = { cull: gpu.module(cullWGSL, 'cull'), args: gpu.module(argsWGSL, 'args'), hzb: gpu.module(hzbWGSL, 'hzb'), depth: gpu.module(depthWGSL, 'depth'), tree: gpu.module(treeWGSL, 'tree'), terr: gpu.module(terrainWGSL, 'terrain'), act: gpu.module(actorWGSL, 'actor'), post: gpu.module(postWGSL, 'post') };
+    const mod = { cull: gpu.module(cullWGSL, 'cull'), args: gpu.module(argsWGSL, 'args'), hzb: gpu.module(hzbWGSL, 'hzb'), depth: gpu.module(depthWGSL, 'depth'), tree: gpu.module(treeWGSL, 'tree'), bulb: gpu.module(bulbWGSL, 'bulb'), terr: gpu.module(terrainWGSL, 'terrain'), act: gpu.module(actorWGSL, 'actor'), post: gpu.module(postWGSL, 'post') };
     const rp = d => device.createRenderPipelineAsync(d), ds = (o = {}) => ({ format: 'depth32float', depthCompare: 'greater', depthWriteEnabled: true, ...o });
     const con = b => ({ BIN: b, VPC: b === 0 ? 6 : 4 }), P = this.P = {}; const jobs = [], set = (k, p) => jobs.push(p.then(v => P[k] = v));
     for (const e of ['cullTiles', 'cullTrees', 'cullNear']) set(e, gpu.compute(mod.cull, e, [L.cull])); for (const e of ['argsTrees', 'argsNear', 'argsDraw']) set(e, gpu.compute(mod.args, e, [L.args]));
@@ -54,6 +54,8 @@ export class Renderer {
     set('actor', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fAct', targets: [{ format: HDR }] }, depthStencil: ds() }));
     set('trail', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fTrail', targets: [{ format: HDR, blend }] }, depthStencil: ds({ depthWriteEnabled: false }) }));
     set('puff', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vPuff', buffers: [{ arrayStride: 20, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32' }] }] }, fragment: { module: mod.act, entryPoint: 'fPuff', targets: [{ format: HDR, blend }] }, primitive: { topology: 'triangle-strip' }, depthStencil: ds({ depthWriteEnabled: false }) }));
+    const add = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
+    for (let b = 0; b < 5; b++) set('bulb' + b, rp({ layout: pl(L.frame, L.tree), vertex: { module: mod.bulb, entryPoint: 'vBulb', constants: { BIN: b } }, fragment: { module: mod.bulb, entryPoint: 'fBulb', targets: [{ format: HDR, blend: add }] }, depthStencil: ds({ depthWriteEnabled: false }) }));
     // Bloom is nonnegative and has no stored alpha. Blend using the shader's source alpha.
     this.bloomFormat = device.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : HDR;
     const post = (entryPoint, format, blend) => rp({ layout: pl(L.post), vertex: { module: mod.post, entryPoint: 'vs' }, fragment: { module: mod.post, entryPoint, targets: [{ format, blend }] } });
@@ -81,8 +83,8 @@ export class Renderer {
     this.#worldShadow();
   }
   #viewSet() {
-    const { gpu, world } = this, S = GPUBufferUsage, s = { u: gpu.buffer(304, S.UNIFORM | S.COPY_DST), ud: new ArrayBuffer(304), chunks: gpu.buffer(CHUNK_CAP * 4, S.STORAGE), cnt: gpu.buffer(64, S.STORAGE | S.COPY_DST | S.COPY_SRC), list: gpu.buffer(BINS.total * 4, S.STORAGE), near: gpu.buffer(NEAR_CAP * 4, S.STORAGE), args: gpu.buffer(43 * 4, S.STORAGE | S.INDIRECT) };
-    s.treeBG = gpu.group(this.L.tree, [s.u, world.trees, this.clumps, s.list, s.cnt, this.bounds]); s.argsBG = gpu.group(this.L.args, [s.cnt, s.args]); return s;
+    const { gpu, world } = this, S = GPUBufferUsage, s = { u: gpu.buffer(304, S.UNIFORM | S.COPY_DST), ud: new ArrayBuffer(304), chunks: gpu.buffer(CHUNK_CAP * 4, S.STORAGE), cnt: gpu.buffer(64, S.STORAGE | S.COPY_DST | S.COPY_SRC), list: gpu.buffer(BINS.total * 4, S.STORAGE), near: gpu.buffer(NEAR_CAP * 4, S.STORAGE), args: gpu.buffer(63 * 4, S.STORAGE | S.INDIRECT) };
+    s.treeBG = gpu.group(this.L.tree, [s.u, world.trees, this.clumps, s.list, s.cnt, this.bounds, s.near]); s.argsBG = gpu.group(this.L.args, [s.cnt, s.args]); return s;
   }
   #cullBG(s, hz) { return this.gpu.group(this.L.cull, [s.u, this.world.tiles, this.world.trees, s.chunks, s.cnt, s.list, s.near, this.bounds, hz]); }
   #writeView(s, o) {
@@ -182,7 +184,7 @@ export class Renderer {
     const tris = (fineCount + coarseCount / 4) * PATCH * PATCH * 2;
     return { vertices: new Float32Array(out.concat(coarse)), fineCount, coarseCount, tris };
   }
-  /** cam: { eye, fwd, up, fov }. dyn: optional { actor, trail, puff } vertex arrays; rider: [x,y,z,on]. */
+  /** Set `lights` from 0 (off) to 1 (every tree lit). cam: { eye, fwd, up, fov }. dyn: optional { actor, trail, puff } vertex arrays; rider: [x,y,z,on]. */
   render(cam, dyn = {}) {
     const PATCH = this.patchSize;
     const { gpu, P } = this, { device, queue } = gpu, W = this.w, H = this.h, o = this.opts, asp = W / H; gpu.timer.begin();
@@ -191,7 +193,7 @@ export class Renderer {
     const vpN = mul4(perspInfRev(cam.fov, asp, NEARZ), view), vp = mul4(perspInfRev(cam.fov, asp, NEARZ, jx * 2 / W, jy * 2 / H), view), prev = this.valid ? this.prevVp : vpN, planes = planesOf(vpN);
     this.#updateCascades({ ...cam, right });
     const fd = this.fd, r0 = V.mul(right, asp / f), u0 = V.mul(up, 1 / f); fd.set(vp, 0); fd.set(prev, 16); fd.set([...cam.eye, this.layer[0]], 32); fd.set([...r0, 0], 36); fd.set([...u0, 0], 40); fd.set([...cam.fwd, 0], 44); fd.set([W, H, 1 / W, 1 / H], 48); fd.set([cam.time ?? 0, this.frame, NEARZ, this.valid ? 1 : 0], 52);
-    this.casc.forEach((c, i) => fd.set(c, 56 + i * 4)); fd.set(this.worldCasc, 68); fd.set([...LR, this.layer[1]], 72); fd.set([...LU, this.layer[2]], 76); fd.set(dyn.rider ?? [0, 0, 0, 0], 80); fd.set([o.shutter * (cam.shutterScale ?? 1), W * .04, jx, -jy], 84); queue.writeBuffer(this.frameU, 0, fd);
+    this.casc.forEach((c, i) => fd.set(c, 56 + i * 4)); fd.set(this.worldCasc, 68); fd.set([...LR, this.layer[1]], 72); fd.set([...LU, this.layer[2]], 76); fd.set(dyn.rider ?? [0, 0, 0, 0], 80); fd.set([o.shutter * (cam.shutterScale ?? 1), W * .04, jx, -jy], 84); fd[88] = this.lights > 0 ? 10 * 2000 ** this.lights : 0; fd[89] = smooth(0, 1, this.lights); queue.writeBuffer(this.frameU, 0, fd);
     // Mobile silhouettes and branches need a minimum size in actual pixels.
     // Otherwise scaling both focal length and LOD target cancels out at 540p.
     const scale = Math.max(H / 1080, o.mobile ? .85 / Math.min(asp, 1) : 0);
@@ -206,7 +208,8 @@ export class Renderer {
       if (tp.coarseCount) p.drawIndexed(indices / 4, tp.coarseCount, indices, 0, tp.fineCount);
       p.setPipeline(P.sky); p.draw(3);
       if (this.fixed.tracks) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.fixed.tracks.b); p.draw(this.fixed.tracks.n); }
-      if (nd.trail) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.dyn.trail); p.draw(nd.trail / 40); } if (nd.puff) { p.setPipeline(P.puff); p.setVertexBuffer(0, this.dyn.puff); p.draw(4, nd.puff / 20); } p.end(); }
+      if (nd.trail) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.dyn.trail); p.draw(nd.trail / 40); } if (nd.puff) { p.setPipeline(P.puff); p.setVertexBuffer(0, this.dyn.puff); p.draw(4, nd.puff / 20); }
+      if (this.lights > 0) { p.setBindGroup(1, this.main.treeBG); for (let b = 0; b < 5; b++) { p.setPipeline(P['bulb' + b]); p.drawIndirect(this.main.args, 172 + b * 16); } } p.end(); }
     if (o.occlusion) { const p = enc.beginComputePass({ timestampWrites: tw('hzb') }); for (let l = 0; l < this.hz.n; l++) { p.setPipeline(l ? P.hzbNext : P.hzbFirst); p.setBindGroup(0, this.hzBG[l]); p.dispatchWorkgroups(Math.ceil(Math.max(1, this.hz.w >> l) / 8), Math.ceil(Math.max(1, this.hz.h >> l) / 8)); } p.end(); }
     const k = this.frame & 1, full = (timestampWrites, pipe, bg, target, load) => { const p = enc.beginRenderPass({ timestampWrites, colorAttachments: [{ view: target.createView(), loadOp: load ? 'load' : 'clear', storeOp: 'store' }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
     full(tw('taa'), P.taa, this.pgTAA[k], this.hist[k]);

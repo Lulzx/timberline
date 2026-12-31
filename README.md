@@ -46,7 +46,7 @@ GPU clocks, power settings and background load affect these results. Adaptive re
 | 🏂 Ride | `2` | `A`/`D` steer, `W` tuck, `S` brake, `Space` jump, `R` restart |
 | 🦅 Explore | `3` | `WASD` move, drag to look, `Q`/`E` down and up, `Shift` fast |
 
-`H` hides the panel. On a touchscreen, drag to steer and tap with a second finger to jump.
+`L` switches on blinking Christmas lights on every tree, in every mode. The scene eases to dusk while they are lit. `H` hides the panel. On a touchscreen, drag to steer and tap with a second finger to jump.
 
 ## 🚀 Run it locally
 
@@ -65,6 +65,7 @@ URL options:
 | `?budget=11` | GPU time target, in milliseconds |
 | `?res=1080` | Maximum render height |
 | `?fixed&lod=4.2` | Turn the budget controller off and fix the detail level |
+| `?lights` | Start with the Christmas lights on |
 | `?mode=ride` | Start in a mode: `cine`, `ride` or `fly` |
 
 ## 🔧 How it works
@@ -73,8 +74,9 @@ URL options:
 2. ✂️ **Culling.** Each frame tests 25,600 tiles, then trees, then clusters of foliage, against the view and last frame's depth pyramid. Hidden trees are never drawn.
 3. 🔍 **Detail.** A tree is an ordered list of small opaque clumps, and any prefix of that list is a valid coarser tree. The engine draws just enough to keep each clump a few pixels wide, so detail changes smoothly with distance. Far trees become 5-triangle, then 1-triangle silhouettes.
 4. 🖌️ **Drawing.** Seven indirect draw calls cover every tree.
-5. 🌅 **Shadows.** Three cached levels follow the camera and refresh a slice at a time. A fourth map covers the whole world and is baked once.
-6. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
+5. 🎄 **Lights.** Bulbs reuse the visible-tree lists, so hidden trees cost nothing. Five more indirect draws hang up to 160 bulbs on each nearby tree, at the tips of branches that every detail level keeps. Trees drawn as silhouettes light up in their own fragment shader. The bulbs glow but do not light other objects.
+6. 🌅 **Shadows.** Three cached levels follow the camera and refresh a slice at a time. A fourth map covers the whole world and is baked once.
+7. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
 
 The renderer uses the display’s pixel density up to about 1.44 megapixels on touch devices and 2.36 megapixels on desktop. Rotating a phone preserves the pixel budget. The `res` option overrides that budget with a height limit.
 

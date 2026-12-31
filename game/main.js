@@ -5,7 +5,7 @@ const RIDE_START = 3900, canvas = $('view'), mobile = matchMedia('(pointer: coar
 async function boot() {
   const gpu = await GPU.create(canvas), T0 = performance.now(), world = await World.create(gpu, CONTROL, m => $('load').firstElementChild.textContent = m, { sculpt, sideTrails: SIDE_TRAILS }), course = new Course(world.piste); $('load').firstElementChild.textContent = 'Compiling shaders';
   const R = await Renderer.create(gpu, world, { mobile, statics: buildProps(world, course), budget: num('budget', 11), lod: num('lod', mobile ? 5.5 : 4.2), adaptive: !qs.has('fixed') && !manual });
-  let mode = qs.get('mode') ?? 'cine', t = num('t', 0), last = 0, hud = !qs.has('nohud'), paused = false, cut = true, lastCam;
+  let mode = qs.get('mode') ?? 'cine', t = num('t', 0), last = 0, hud = !qs.has('nohud'), paused = false, cut = true, lights = qs.has('lights'), lastCam;
   const rider = new Rider(world, course), chase = new Chase(), fly = new Fly(), keys = new Set(), inp = { x: 0, y: 0, mx: 0, my: 0 }, touch = { x: 0, brake: false, jump: false };
   // Budget pixels across both orientations. A height cap alone undersamples
   // portrait screens and can allocate excessive buffers on ultrawide monitors.
@@ -28,13 +28,17 @@ async function boot() {
   addEventListener('resize', size); size();
   R.onOverload = () => { if (R.h > minLines) resize(Math.max(minLines, R.h * .87)); };
   R.onHeadroom = () => { if (R.h < maxLines) resize(Math.min(maxLines, R.h / .87)); };
-  const setMode = m => { if (m === 'ride' && mode !== 'ride') { rider.reset(RIDE_START); chase.h = chase.y = undefined; } if (m === 'fly' && lastCam) fly.from(lastCam); if (m === 'cine') { t = 0; rider.trail.length = 0; } mode = m; cut = true; document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m)); $('help').textContent = { cine: 'Space pauses', ride: mobile ? 'Drag to steer, two fingers to jump' : 'A/D steer · W tuck · S brake · Space jump · R restart', fly: 'WASD move · drag to look · Q/E down/up · Shift fast' }[m]; };
-  document.querySelectorAll('#modes button').forEach(b => b.onclick = () => { setMode(b.dataset.m); b.blur(); });
-  addEventListener('keydown', e => { if (e.repeat) return; keys.add(e.code); if (e.code === 'Digit1') setMode('cine'); if (e.code === 'Digit2') setMode('ride'); if (e.code === 'Digit3') setMode('fly'); if (e.code === 'KeyH') { hud = !hud; $('ui').hidden = !hud; } if (e.code === 'KeyR' && mode === 'ride') { rider.reset(RIDE_START); cut = true; } if (e.code === 'Space') { e.preventDefault(); if (mode === 'cine') paused = !paused; } });
+  R.lights = lights ? 1 : 0;
+  const setLights = on => { lights = on; $('lights').setAttribute('aria-pressed', on); };
+  $('lights').onclick = e => { setLights(!lights); e.currentTarget.blur(); }; setLights(lights);
+  const setMode = m => { if (m === 'ride' && mode !== 'ride') { rider.reset(RIDE_START); chase.h = chase.y = undefined; } if (m === 'fly' && lastCam) fly.from(lastCam); if (m === 'cine') { t = 0; rider.trail.length = 0; } mode = m; cut = true; document.querySelectorAll('#modes [data-m]').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m)); $('help').textContent = { cine: 'Space pauses', ride: mobile ? 'Drag to steer, two fingers to jump' : 'A/D steer · W tuck · S brake · Space jump · R restart', fly: 'WASD move · drag to look · Q/E down/up · Shift fast' }[m]; };
+  document.querySelectorAll('#modes [data-m]').forEach(b => b.onclick = () => { setMode(b.dataset.m); b.blur(); });
+  addEventListener('keydown', e => { if (e.repeat) return; keys.add(e.code); if (e.code === 'Digit1') setMode('cine'); if (e.code === 'Digit2') setMode('ride'); if (e.code === 'Digit3') setMode('fly'); if (e.code === 'KeyL' && !e.metaKey && !e.ctrlKey && !e.altKey) setLights(!lights); if (e.code === 'KeyH') { hud = !hud; $('ui').hidden = !hud; } if (e.code === 'KeyR' && mode === 'ride') { rider.reset(RIDE_START); cut = true; } if (e.code === 'Space') { e.preventDefault(); if (mode === 'cine') paused = !paused; } });
   addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
   let px, py, sx; canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); px = e.clientX; py = e.clientY; if (e.isPrimary) sx = px; else touch.jump = true; }); canvas.addEventListener('pointermove', e => { if (!e.buttons || !e.isPrimary) return; inp.mx += e.clientX - px; inp.my += e.clientY - py; px = e.clientX; py = e.clientY; touch.x = clamp((px - sx) / 90, -1, 1); }); for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { touch.jump = false; if (e.isPrimary) touch.x = 0; });
   const k = (...c) => c.some(c => keys.has(c)) ? 1 : 0; let acc = 0;
   const tick = dt => {
+    R.lights = clamp(R.lights + (lights ? dt : -dt) / 2.5, 0, 1);
     let cam; if (mode === 'cine') { if (!paused) t += dt; if (t >= CINE.length) { t = 0; cut = true; rider.trail.length = 0; } rider.follow(CINE.s0 + CINE.speed * t, paused ? 0 : dt); cam = cinematic(t, course, world); }
     else if (mode === 'ride') { const i = { x: clamp(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + touch.x, -1, 1), tuck: k('KeyW', 'ArrowUp'), brake: k('KeyS', 'ArrowDown'), jump: k('Space') || touch.jump }; const n = Math.max(1, Math.ceil(dt * 120)); for (let j = 0; j < n; j++) rider.step(dt / n, i); cam = chase.update(dt, rider, world); if (rider.hint > course.points.length - 60) { rider.reset(RIDE_START); cut = true; } }
     else { cam = fly.update(dt, { x: k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), y: k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'), lift: k('KeyE') - k('KeyQ'), fast: k('ShiftLeft', 'ShiftRight'), mx: inp.mx, my: inp.my }, world); }

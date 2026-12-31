@@ -97,7 +97,9 @@ export const argsWGSL = wgslConfig + /* wgsl */`
 @compute @workgroup_size(1) fn argsTrees() { args[0]=min(cnt[0],CHUNK_CAP); args[1]=1u; args[2]=1u; }
 @compute @workgroup_size(1) fn argsNear() { args[4]=min(cnt[1],NEAR_CAP); args[5]=1u; args[6]=1u; }
 const IDX=array<u32,7>(384u,3072u,1536u,768u,384u,480u,192u);
-@compute @workgroup_size(1) fn argsDraw() { for(var b=0u;b<7u;b++){ let o=8u+b*5u; args[o]=IDX[b]; args[o+1u]=(min(cnt[2u+b],BIN_CAP[b])+BIN_BATCH[b]-1u)/BIN_BATCH[b]; args[o+2u]=0u; args[o+3u]=0u; args[o+4u]=0u; } }`;
+@compute @workgroup_size(1) fn argsDraw() { for(var b=0u;b<7u;b++){ let o=8u+b*5u; args[o]=IDX[b]; args[o+1u]=(min(cnt[2u+b],BIN_CAP[b])+BIN_BATCH[b]-1u)/BIN_BATCH[b]; args[o+2u]=0u; args[o+3u]=0u; args[o+4u]=0u; }
+  // One triangle per bulb, one instance per tree
+  for(var b=0u;b<5u;b++){ let o=43u+b*4u; args[o]=BULBS[b]*3u; args[o+1u]=min(cnt[1u+select(b+1u,0u,b==0u)],select(BIN_CAP[b],NEAR_CAP,b==0u)); args[o+2u]=0u; args[o+3u]=0u; } }`;
 export const hzbWGSL = /* wgsl */`
 @group(0) @binding(0) var depth: texture_depth_2d; @group(0) @binding(1) var dst: texture_storage_2d<r32float,write>;
 @compute @workgroup_size(8,8) fn hzbFirst(@builtin(global_invocation_id) id: vec3u) { let d=textureDimensions(dst); if(any(id.xy>=d)){return;} let s=vec2f(textureDimensions(depth)); let a=vec2i(floor(vec2f(id.xy)/vec2f(d)*s)); let b=min(vec2i(ceil(vec2f(id.xy+1u)/vec2f(d)*s)),vec2i(s)); var z=1.; for(var y=a.y;y<b.y;y++){for(var x=a.x;x<b.x;x++){z=min(z,textureLoad(depth,vec2i(x,y),0));}} textureStore(dst,id.xy,vec4f(z)); }
@@ -106,15 +108,17 @@ export const hzbWGSL = /* wgsl */`
 
 /** Per-frame uniforms, sky, fog and shadow lookups shared by every scene shader. */
 export const frameWGSL = /* wgsl */`
-struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, res: vec4f, misc: vec4f, casc: array<vec4f,4>, lr: vec4f, lu: vec4f, rider: vec4f, mb: vec4f }
+struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, res: vec4f, misc: vec4f, casc: array<vec4f,4>, lr: vec4f, lu: vec4f, rider: vec4f, mb: vec4f, fx: vec4f }
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(0) @binding(1) var hT: texture_2d<f32>; @group(0) @binding(2) var nT: texture_2d<f32>; @group(0) @binding(3) var mT: texture_2d<f32>; @group(0) @binding(4) var noiseT: texture_2d<f32>;
 @group(0) @binding(5) var smp: sampler; @group(0) @binding(6) var smpC: sampler_comparison; @group(0) @binding(7) var shT: texture_depth_2d_array; @group(0) @binding(8) var shW: texture_depth_2d;
 const SUNC=vec3f(2.25,1.50,1.13); const SKYC=vec3f(.080,.108,.228); const BOUNCE=vec3f(.10,.085,.10);
 const NEEDLE=vec3f(.021,.025,.020); const SNOW=vec3f(.86,.85,.86);
+// Switching on the Christmas lights eases the scene to dusk (fx.y, 0 to 1), so the bulbs carry it.
+fn sunC() -> vec3f { return SUNC*mix(1.,.07,F.fx.y); } fn skyC() -> vec3f { return SKYC*mix(1.,.42,F.fx.y); } fn bounceC() -> vec3f { return BOUNCE*mix(1.,.25,F.fx.y); }
 fn skyColor(d: vec3f) -> vec3f { let s=normalize(SUN.xz); let hz=normalize(d.xz+vec2f(1e-5)); let a=saturate(dot(hz,s)*.5+.5); let y=max(d.y,0.);
   let horizon=mix(vec3f(.47,.32,.37),vec3f(.87,.46,.29),pow(a,2.8)); let top=mix(vec3f(.33,.25,.35),vec3f(.45,.255,.265),a*a); var c=mix(horizon,top,1.-exp(-y*3.4));
-  let g=max(dot(d,SUN),0.); c+=vec3f(1.,.52,.24)*(pow(g,8.)*.08+pow(g,90.)*.16); return c; }
+  let g=max(dot(d,SUN),0.); c+=vec3f(1.,.52,.24)*(pow(g,8.)*.08+pow(g,90.)*.16); return mix(c,c*vec3f(.13,.15,.30),F.fx.y); }
 fn fogged(c: vec3f, p: vec3f) -> vec3f { let v=p-F.eye.xyz; let l=length(v); let d=v/l; let low=exp(-max(p.y-250.,0.)/420.); let g=pow(max(dot(normalize(d.xz),normalize(SUN.xz)),0.),4.);
   let k=1.-exp(-l*(.000022+.000034*low+.000022*g*low)); let f=skyColor(vec3f(d.x,.02,d.z))*mix(vec3f(.42,.56,1.0),vec3f(.84,.76,.80),g); return mix(c,f,k); }
 fn layerOf(i: i32) -> i32 { return i32(select(select(F.lu.w,F.lr.w,i==1),F.eye.w,i==0)); }
@@ -127,5 +131,14 @@ fn shadowSoft(p: vec3f, px: vec2f) -> f32 { let l=lightUV(p); var i=0; var q=vec
   let c=F.casc[min(i,3)]; if(i==3){q=(l.xy-c.xy)/(c.z*vec2f(1.,c.w));} let uv=vec2f(q.x,-q.y)*.5+.5; let z=(l.z+.12)/20000.+.5; let r=array<f32,4>(.22,.30,.75,2.2)[i]/(2.*c.z); let a=ign(px)*6.2831; var s=0.;
   for(var k=0;k<6;k++){ let an=a+f32(k)*2.39996; let o=vec2f(cos(an),sin(an)/c.w)*sqrt((f32(k)+.5)/6.)*r; if(i<3){s+=textureSampleCompareLevel(shT,smpC,uv+o,layerOf(i),z);}else{s+=textureSampleCompareLevel(shW,smpC,uv+o,z);} } return s/6.; }
 fn terrainSun(p: vec2f) -> f32 { return textureSampleLevel(mT,smp,(p+HALF)/WORLD+.5/f32(HRES),0.).w; }
+// Christmas lights. They switch on in a wave that spreads from the camera; fx.x is its radius.
+fn lightsOn(p: vec3f) -> f32 { let d=distance(p,F.eye.xyz); return saturate((F.fx.x-d)/(d*.25+15.)); }
+fn treeSeed(rot: f32, tint: f32) -> f32 { return fract(rot*17.31+tint*5.77); }
+// Most strings are multicoloured, the rest are warm white or a single colour.
+fn bulbColor(seed: f32, k: u32) -> vec3f {
+  let c=array<vec3f,6>(vec3f(1.,.07,.035),vec3f(.06,.85,.12),vec3f(.07,.22,1.),vec3f(1.,.50,.05),vec3f(.95,.10,.60),vec3f(1.,.62,.28));
+  if(seed>.72){ return c[5]; } if(seed>.60){ return c[u32(seed*997.)%5u]; } return c[(k+u32(seed*991.))%5u]; }
+// Four circuits per string blink in turn, well below one flash per second.
+fn blink(seed: f32, k: u32) -> f32 { let w=sin(6.2831853*(F.misc.x*(.35+.4*fract(seed*37.))+f32(k%4u)*.25+seed*19.)); return .10+.90*smoothstep(-.35,.45,w); }
 struct FOut { @location(0) c: vec4f }
 `;
