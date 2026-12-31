@@ -4,7 +4,7 @@ import { buildTrees } from './treegen.js';
 import { cullWGSL, argsWGSL, hzbWGSL, trackWGSL, TRACK } from './shaders/common.js';
 import { depthWGSL, treeWGSL, bulbWGSL, terrainWGSL, actorWGSL, postWGSL } from './shaders/scene.js';
 
-const NEARZ = .3, HDR = 'rgba16float', TRACK_BATCH = 2500;
+const NEARZ = .3, HDR = 'rgba16float';
 const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
 /** Cached shadow clipmap: each level redraws only when the camera has moved `slack` of its radius. */
 const CASCADES = [{ r: 42, tgt: 3.4, slices: 1, slack: .12 }, { r: 170, tgt: 3.2, slices: 4, slack: .16 }, { r: 650, tgt: 5, slices: 10, slack: .21 }];
@@ -26,17 +26,17 @@ export class Renderer {
     this.cmp = device.createSampler({ compare: 'greater-equal', magFilter: 'linear', minFilter: 'linear' });
     this.shadowT = gpu.texture(SH, SH, 'depth32float', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING, { layers: 4, label: 'shadow clipmap' });
     this.shadowW = gpu.texture(8192, 4096, 'depth16unorm', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING, { label: 'world shadow' });
-    this.trackT = gpu.texture(TRACK.size, TRACK.size, 'rg16float', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING, { label: 'board track' });
-    this.track = { u: gpu.buffer(16, S.UNIFORM | S.COPY_DST), b: gpu.buffer(52 * TRACK_BATCH, S.VERTEX | S.COPY_DST), data: new Float32Array(13 * TRACK_BATCH), at: null, done: 0 };
+    this.trackT = gpu.texture(TRACK.size, TRACK.size, 'rg16float', T.COPY_DST | T.TEXTURE_BINDING, { label: 'board track' });
+    this.track = { map: gpu.buffer(TRACK.size ** 2 * 4, S.STORAGE | S.COPY_SRC | S.COPY_DST, 'board track'), b: gpu.buffer(64 * TRACK.batch, S.STORAGE | S.COPY_DST), boxes: [0, 1, 2].map(() => gpu.buffer(16, S.UNIFORM | S.COPY_DST)), data: new Float32Array(16 * TRACK.batch), at: null, done: 0 };
     this.casc = CASCADES.map(() => null); this.layer = [0, 1, 2]; this.spare = 3; this.job = null;
     // --- layouts
     const st = (v, w) => ({ visibility: v, buffer: { type: w ? 'storage' : 'read-only-storage' } }), un = v => ({ visibility: v, buffer: {} }), tex = (v, sampleType = 'float', viewDimension = '2d') => ({ visibility: v, texture: { sampleType, viewDimension } });
     const L = this.L = {
-      frame: gpu.layout([un(VS | FS), tex(VS, 'unfilterable-float'), tex(FS), tex(VS | FS), tex(VS | FS), { visibility: VS | FS, sampler: {} }, { visibility: VS | FS, sampler: { type: 'comparison' } }, tex(VS | FS, 'depth', '2d-array'), tex(VS | FS, 'depth'), tex(FS), { visibility: FS, sampler: {} }], 'frame'),
+      frame: gpu.layout([un(VS | FS), tex(VS, 'unfilterable-float'), tex(FS), tex(VS | FS), tex(VS | FS), { visibility: VS | FS, sampler: {} }, { visibility: VS | FS, sampler: { type: 'comparison' } }, tex(VS | FS, 'depth', '2d-array'), tex(VS | FS, 'depth'), tex(FS)], 'frame'),
       empty: gpu.layout([]), tree: gpu.layout([un(VS), st(VS), st(VS), st(VS), st(VS), st(VS), st(VS)], 'tree'),
       cull: gpu.layout([un(CS), st(CS), st(CS), st(CS, 1), st(CS, 1), st(CS, 1), st(CS, 1), st(CS), tex(CS, 'unfilterable-float')], 'cull'), args: gpu.layout([st(CS), st(CS, 1)]),
       hz0: gpu.layout([tex(CS, 'depth'), { visibility: CS, storageTexture: { format: 'r32float' } }]), hz1: gpu.layout([tex(CS, 'unfilterable-float'), { visibility: CS, storageTexture: { format: 'r32float' } }]),
-      track: gpu.layout([un(VS)]), post: gpu.layout([un(FS | VS), tex(FS), tex(FS), tex(FS, 'depth'), { visibility: FS, sampler: {} }]) };
+      track: gpu.layout([un(CS), st(CS), st(CS, 1)]), post: gpu.layout([un(FS | VS), tex(FS), tex(FS), tex(FS, 'depth'), { visibility: FS, sampler: {} }]) };
     this.emptyBG = gpu.group(L.empty, []);
     // --- pipelines
     const pl = (...b) => device.createPipelineLayout({ bindGroupLayouts: b });
@@ -57,9 +57,8 @@ export class Renderer {
     set('actor', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fAct', targets: [{ format: HDR }] }, depthStencil: ds() }));
     set('trail', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fTrail', targets: [{ format: HDR, blend }] }, depthStencil: ds({ depthWriteEnabled: false }) }));
     set('puff', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vPuff', buffers: [{ arrayStride: 20, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32' }] }] }, fragment: { module: mod.act, entryPoint: 'fPuff', targets: [{ format: HDR, blend }] }, primitive: { topology: 'triangle-strip' }, depthStencil: ds({ depthWriteEnabled: false }) }));
-    const deepest = { operation: 'max', srcFactor: 'one', dstFactor: 'one' }, press = gpu.module(trackWGSL, 'track');
-    set('track', rp({ layout: pl(L.track), vertex: { module: press, entryPoint: 'vs', buffers: [{ arrayStride: 52, stepMode: 'instance', attributes: [0, 16, 32].map((offset, i) => ({ shaderLocation: i, offset, format: 'float32x4' })).concat({ shaderLocation: 3, offset: 48, format: 'float32' }) }] }, fragment: { module: press, entryPoint: 'fs', targets: [{ format: 'rg16float', blend: { color: deepest, alpha: deepest } }] }, primitive: { topology: 'triangle-strip' } }));
-    this.trackBG = gpu.group(L.track, [this.track.u]);
+    const press = gpu.module(trackWGSL, 'track'); for (const e of ['press', 'wipe']) set(e, gpu.compute(press, e, [L.track]));
+    this.trackBG = this.track.boxes.map(u => gpu.group(L.track, [u, this.track.b, this.track.map]));
     const add = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
     // Bulbs are not needed for the first frame. The lights wait for them.
     const bulbs = []; for (let b = 0; b < 5; b++) bulbs.push(() => rp({ layout: pl(L.frame, L.tree), vertex: { module: mod.bulb, entryPoint: 'vBulb', constants: { BIN: b } }, fragment: { module: mod.bulb, entryPoint: 'fBulb', targets: [{ format: HDR, blend: add }] }, depthStencil: ds({ depthWriteEnabled: false }) }).then(v => P['bulb' + b] = v));
@@ -70,7 +69,7 @@ export class Renderer {
     let done = 0; for (const j of jobs) j.then(() => this.opts.progress?.(++done / jobs.length), () => {});
     const [{ world, statics }] = await Promise.all([ready, ...jobs]); this.world = world;
     Promise.all(bulbs.map(f => f())).then(() => this.bulbsReady = true, e => console.error(e));
-    this.frameBG = gpu.group(L.frame, [this.frameU, world.heightTex.createView(), world.normalTex.createView(), world.maskTex.createView(), this.noise.createView(), this.samp, this.cmp, this.shadowT.createView(), this.shadowW.createView(), this.trackT.createView(), this.clampS]);
+    this.frameBG = gpu.group(L.frame, [this.frameU, world.heightTex.createView(), world.normalTex.createView(), world.maskTex.createView(), this.noise.createView(), this.samp, this.cmp, this.shadowT.createView(), this.shadowW.createView(), this.trackT.createView()]);
     // --- geometry
     const pat = (n, vpc, tris) => { const o = new Uint16Array(n * tris.length); for (let i = 0; i < n; i++) tris.forEach((t, k) => o[i * tris.length + k] = i * vpc + t); return gpu.bufferFrom(o, S.INDEX); };
     const c4 = pat(CLUSTER, 6, [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]), c2 = pat(MID, 4, [0, 1, 2, 1, 3, 2]); this.ib = [c4, c2, c2, c2, c2, pat(32, 7, [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6]), pat(64, 3, [0, 1, 2])];
@@ -196,18 +195,32 @@ export class Renderer {
   }
   /** Overwrites part of the props' vertices, for things that move when hit. */
   moveProps(offset, floats) { this.gpu.queue.writeBuffer(this.fixed.props.b, offset * 4, floats); }
-  /** Queues the slices of track not drawn yet, or all of them near the rider when the window moves. Returns null if there is nothing to do. */
-  #trackStamps({ stamps, stampBase = 0, rider }) {
-    const t = this.track; if (!stamps || !rider) return null;
-    const step = 8, far = !t.at || Math.max(Math.abs(rider[0] - t.at[0]), Math.abs(rider[2] - t.at[1])) > step; if (far) t.at = [Math.round(rider[0] / step) * step, Math.round(rider[2] / step) * step];
-    let n = 0; const d = t.data, end = stampBase + stamps.length, reach = TRACK.half + 2;
-    for (let i = far ? stamps.length - 1 : Math.max(0, t.done - stampBase); far ? i > 0 : i < stamps.length; far ? i-- : i++) {
-      const b = stamps[i], a = stamps[i - 1]; if (!a || !b.join || Math.abs(b.x - t.at[0]) > reach || Math.abs(b.z - t.at[1]) > reach) continue; if (n >= TRACK_BATCH) break;
-      d.set([a.x, a.z, a.rx, a.rz, b.x, b.z, b.rx, b.rz, a.w, b.w, b.depth, b.berm, b.side], n++ * 13);
+  /** Lists what the track map needs this frame: strips to clear as the window moves, and the box round any new slices. */
+  #trackJobs({ stamps, stampBase = 0, rider }) {
+    const t = this.track, N = TRACK.size, px = TRACK.half * 2 / N, step = 64, jobs = []; if (!stamps || !rider) return jobs;
+    const c = [rider[0], rider[2]].map(v => Math.round(v / px / step) * step), end = stampBase + stamps.length, o = t.cell;
+    if (!o || c.some((v, k) => Math.abs(v - o[k]) >= N / 2)) { t.done = Math.max(t.done, end - 1); jobs.push({ clear: true }); }
+    else for (const k of [0, 1]) if (c[k] !== o[k]) {
+      const lo = Math.min(c[k], o[k]) + (c[k] > o[k] ? N / 2 : -N / 2), at = [c[0] - N / 2, c[1] - N / 2], size = [N, N]; at[k] = lo; size[k] = Math.abs(c[k] - o[k]); jobs.push({ pipe: 'wipe', at, size, n: 0 });
     }
-    t.done = end; if (!far && !n) return null; const q = this.gpu.queue; if (far) q.writeBuffer(t.u, 0, new Float32Array([...t.at, TRACK.half, 0])); if (n) q.writeBuffer(t.b, 0, d, 0, n * 13); return { n, clear: far };
+    t.cell = c; t.at = c.map(v => v * px); let n = 0, x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; const d = t.data;
+    for (let i = Math.max(1, t.done - stampBase, stamps.length - TRACK.batch); i < stamps.length; i++) {
+      const b = stamps[i], a = stamps[i - 1]; if (!b.join || Math.max(Math.abs(b.x - t.at[0]), Math.abs(b.z - t.at[1])) > TRACK.half - 2) continue;
+      d.set([a.x, a.z, a.rx, a.rz, b.x, b.z, b.rx, b.rz, a.w, b.w, b.depth, b.berm, b.side, 0, 0, 0], n++ * 16);
+      const r = Math.max(a.w, b.w) + .95; x0 = Math.min(x0, a.x - r, b.x - r); x1 = Math.max(x1, a.x + r, b.x + r); z0 = Math.min(z0, a.z - r, b.z - r); z1 = Math.max(z1, a.z + r, b.z + r);
+    }
+    t.done = end; if (n) { const at = [x0, z0].map(v => Math.floor(v / px / 8) * 8), size = [x1, z1].map((v, k) => Math.min(N, Math.ceil((v / px - at[k]) / 8) * 8)); this.gpu.queue.writeBuffer(t.b, 0, d, 0, n * 16); jobs.push({ pipe: 'press', at, size, n }); }
+    return jobs;
   }
-  #pressTrack(enc, { n, clear }) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.trackT.createView(), loadOp: clear ? 'clear' : 'load', clearValue: [0, 0, 0, 0], storeOp: 'store' }] }); if (n) { p.setPipeline(this.P.track); p.setBindGroup(0, this.trackBG); p.setVertexBuffer(0, this.track.b); p.draw(4, n); } p.end(); }
+  /** Runs those jobs, then copies only the texels they touched into the texture. */
+  #pressTrack(enc, jobs) {
+    const t = this.track, N = TRACK.size, copy = (x, y, w, h) => enc.copyBufferToTexture({ buffer: t.map, offset: (y * N + x) * 4, bytesPerRow: N * 4 }, { texture: this.trackT, origin: [x, y] }, [w, h]);
+    // A box that crosses the edge of the map carries on at the opposite side
+    const split = (v, n) => { const a = ((v % N) + N) % N, m = Math.min(n, N - a); return m < n ? [[a, m], [0, n - m]] : [[a, n]]; };
+    if (jobs[0].clear) enc.clearBuffer(t.map);
+    const work = jobs.filter(j => j.pipe); if (work.length) { const p = enc.beginComputePass(); work.forEach((j, i) => { this.gpu.queue.writeBuffer(t.boxes[i], 0, new Int32Array([...j.at, j.n, 0])); p.setPipeline(this.P[j.pipe]); p.setBindGroup(0, this.trackBG[i]); p.dispatchWorkgroups(j.size[0] / 8, j.size[1] / 8); }); p.end(); }
+    if (jobs[0].clear) copy(0, 0, N, N); else for (const j of work) for (const [x, w] of split(j.at[0], j.size[0])) for (const [y, h] of split(j.at[1], j.size[1])) copy(x, y, w, h);
+  }
   /** Set `lights` from 0 (off) to 1 (every tree lit). cam: { eye, fwd, up, fov }. dyn: optional { actor, trail, puff } vertex arrays; rider: [x,y,z,on]. */
   render(cam, dyn = {}) {
     const PATCH = this.patchSize;
@@ -217,13 +230,13 @@ export class Renderer {
     const vpN = mul4(perspInfRev(cam.fov, asp, NEARZ), view), vp = mul4(perspInfRev(cam.fov, asp, NEARZ, jx * 2 / W, jy * 2 / H), view), prev = this.valid ? this.prevVp : vpN, planes = planesOf(vpN);
     this.#updateCascades({ ...cam, right });
     const fd = this.fd, r0 = V.mul(right, asp / f), u0 = V.mul(up, 1 / f); fd.set(vp, 0); fd.set(prev, 16); fd.set([...cam.eye, this.layer[0]], 32); fd.set([...r0, 0], 36); fd.set([...u0, 0], 40); fd.set([...cam.fwd, 0], 44); fd.set([W, H, 1 / W, 1 / H], 48); fd.set([cam.time ?? 0, this.frame, NEARZ, this.valid ? 1 : 0], 52);
-    this.casc.forEach((c, i) => fd.set(c, 56 + i * 4)); fd.set(this.worldCasc, 68); fd.set([...LR, this.layer[1]], 72); fd.set([...LU, this.layer[2]], 76); fd.set(dyn.rider ?? [0, 0, 0, 0], 80); fd.set([o.shutter * (cam.shutterScale ?? 1), W * .04, jx, -jy], 84); fd[88] = this.lights > 0 ? 10 * 2000 ** this.lights : 0; fd[89] = smooth(0, 1, this.lights); const fresh = this.#trackStamps(dyn); fd.set(this.track.at ? [...this.track.at, TRACK.half, 1] : [0, 0, 1, 0], 92); queue.writeBuffer(this.frameU, 0, fd);
+    this.casc.forEach((c, i) => fd.set(c, 56 + i * 4)); fd.set(this.worldCasc, 68); fd.set([...LR, this.layer[1]], 72); fd.set([...LU, this.layer[2]], 76); fd.set(dyn.rider ?? [0, 0, 0, 0], 80); fd.set([o.shutter * (cam.shutterScale ?? 1), W * .04, jx, -jy], 84); fd[88] = this.lights > 0 ? 10 * 2000 ** this.lights : 0; fd[89] = smooth(0, 1, this.lights); const fresh = this.#trackJobs(dyn); fd.set(this.track.at ? [...this.track.at, TRACK.half, 1] : [0, 0, 1, 0], 92); queue.writeBuffer(this.frameU, 0, fd);
     // Mobile silhouettes and branches need a minimum size in actual pixels.
     // Otherwise scaling both focal length and LOD target cancels out at 540p.
     const scale = Math.max(H / 1080, o.mobile ? .85 / Math.min(asp, 1) : 0);
     this.#writeView(this.main, { vp, prevVp: this.valid ? this.prevDepthVp : vp, planes, eye: cam.eye, right, up, fwd: cam.fwd, focal: f * H / 2, scale, tgt: this.lod * scale, occ: o.occlusion && this.valid && this.hasDepth });
     const tp = this.#terrainPatches(cam, planes); queue.writeBuffer(this.patches, 0, tp.vertices); const nd = {}; for (const k in this.dyn) { const a = dyn[k]; nd[k] = a?.length ? Math.min(a.byteLength, this.dyn[k].size) : 0; if (nd[k]) queue.writeBuffer(this.dyn[k], 0, a.buffer, a.byteOffset, nd[k]); }
-    const enc = device.createCommandEncoder(), tw = n => gpu.timer.pass(n); if (fresh) this.#pressTrack(enc, fresh); this.#cull(enc, this.main, 'cull');
+    const enc = device.createCommandEncoder(), tw = n => gpu.timer.pass(n); if (fresh.length) this.#pressTrack(enc, fresh); this.#cull(enc, this.main, 'cull');
     { const p = enc.beginRenderPass({ timestampWrites: tw('scene'), colorAttachments: [{ view: this.color.createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }], depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } });
       p.setBindGroup(0, this.frameBG); this.#drawTrees(p, this.main, 'tree'); this.#drawProps(p, 'prop');
       if (nd.actor) { p.setPipeline(P.actor); p.setVertexBuffer(0, this.dyn.actor); p.draw(nd.actor / 40); }

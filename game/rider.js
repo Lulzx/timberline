@@ -11,6 +11,8 @@ const POWDER = { grip: .74, skid: .40, friction: .040, plough: .085, depth: .19,
 const ease = (x, to, rate, dt) => x + (to - x) * (1 - Math.exp(-rate * dt));
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 
+// The rings of a capsule: how wide each is, how far along the axis, and eight points round it
+const RING_W = [0, .75, 1, 1, .75, 0], RING_UP = [-1, -.66, 0, 0, .66, 1], COS8 = Array.from({ length: 9 }, (_, i) => Math.cos(i / 4 * Math.PI)), SIN8 = Array.from({ length: 9 }, (_, i) => Math.sin(i / 4 * Math.PI));
 /**
  * Snowboarder. The board turns because it is on edge: its sidecut sets the radius, the snow sets how much
  * force the edge can hold, and past that it skids. Also builds his pose, the track he presses and the spray.
@@ -185,16 +187,25 @@ export class Rider {
   fallen() { const a = Math.min(1.45, this.fall * 1.6) + Math.max(0, this.fall - .9), done = smooth(.7, .1, this.crash), lie = Math.round((a - 1.45) / Math.PI) * Math.PI + 1.45, t = lerp(a, lie, done) * this.fallSide, r = [-Math.sin(this.yaw), 0, Math.cos(this.yaw)]; return V.norm(V.add(V.mul(r, Math.sin(t)), [0, Math.cos(t), 0])); }
   /** Builds this frame's vertex data for the renderer. */
   mesh() {
-    const o = [], n = this.crash > 0 ? this.fallen() : this.n, f0 = [Math.cos(this.yaw), 0, Math.sin(this.yaw)], f = V.norm(V.sub(f0, V.mul(n, V.dot(f0, n)))), s0 = V.cross(f, n), tilt = this.lean * .75, u = V.norm(V.add(V.mul(n, Math.cos(tilt)), V.mul(s0, Math.sin(tilt)))), s = V.cross(f, u), c = this.crouch, pos = V.add(this.pos, [0, this.crash > 0 ? .22 + 1.1 * Math.max(0, -n[1]) : -Math.min(.09, this.sink * .6), 0]), at = (x, y, z) => V.add(pos, V.add(V.mul(f, x), V.add(V.mul(u, y), V.mul(s, z))));
+    const n = this.crash > 0 ? this.fallen() : this.n, f0 = [Math.cos(this.yaw), 0, Math.sin(this.yaw)], f = V.norm(V.sub(f0, V.mul(n, V.dot(f0, n)))), s0 = V.cross(f, n), tilt = this.lean * .75, u = V.norm(V.add(V.mul(n, Math.cos(tilt)), V.mul(s0, Math.sin(tilt)))), s = V.cross(f, u), c = this.crouch, pos = V.add(this.pos, [0, this.crash > 0 ? .22 + 1.1 * Math.max(0, -n[1]) : -Math.min(.09, this.sink * .6), 0]), at = (x, y, z) => V.add(pos, V.add(V.mul(f, x), V.add(V.mul(u, y), V.mul(s, z))));
     // The board rolls a little further onto its edge than the body does, and pivots on that edge
     const edge = tilt + (this.crash > 0 ? 0 : this.edge * .22), ub = V.norm(V.add(V.mul(n, Math.cos(edge)), V.mul(s0, Math.sin(edge)))), sb = V.cross(f, ub), lift = Math.abs(Math.sin(edge)) * .13, deck = (x, y, z) => V.add(V.add(pos, V.mul(n, lift)), V.add(V.mul(f, x), V.add(V.mul(ub, y), V.mul(sb, z)))), curl = -tilt * .16;
-    const cap = (a, b, ra, rb, col) => { const ax = V.norm(V.sub(b, a)), p = V.norm(V.cross(Math.abs(ax[1]) < .9 ? [0, 1, 0] : [1, 0, 0], ax)), q = V.cross(ax, p), rings = [[a, 0, -1, ra], [a, .75, -.66, ra], [a, 1, 0, ra], [b, 1, 0, rb], [b, .75, .66, rb], [b, 0, 1, rb]], vs = (r, i) => { const t = i / 8 * Math.PI * 2, d = V.add(V.mul(p, Math.cos(t) * r[1]), V.add(V.mul(q, Math.sin(t) * r[1]), V.mul(ax, r[2]))); return [...V.add(r[0], V.mul(d, r[3])), ...d, ...col]; }; for (let k = 0; k < 5; k++) for (let i = 0; i < 8; i++) { const A = vs(rings[k], i), B = vs(rings[k], i + 1), C = vs(rings[k + 1], i), D = vs(rings[k + 1], i + 1); o.push(...A, ...B, ...C, ...B, ...D, ...C); } };
+    // A capsule: six rings of eight points, worked out once each and shared by the triangles between them. Reuses one buffer.
+    const o = this.body ??= new Float32Array(60000), ring = this.rings ??= new Float32Array(6 * 9 * 6); let used = 0;
+    const cap = (a, b, ra, rb, col) => {
+      const ax = V.norm(V.sub(b, a)), p = V.norm(V.cross(Math.abs(ax[1]) < .9 ? [0, 1, 0] : [1, 0, 0], ax)), q = V.cross(ax, p);
+      for (let r = 0, w = 0; r < 6; r++) { const c = r < 3 ? a : b, R = r < 3 ? ra : rb, wide = RING_W[r], up = RING_UP[r]; for (let i = 0; i < 9; i++) { const C = COS8[i] * wide, S = SIN8[i] * wide; for (let k = 0; k < 3; k++) { const d = p[k] * C + q[k] * S + ax[k] * up; ring[w + k] = c[k] + d * R; ring[w + 3 + k] = d; } w += 6; } }
+      const put = at => { for (let k = 0; k < 6; k++) o[used + k] = ring[at + k]; for (let k = 0; k < 4; k++) o[used + 6 + k] = col[k]; used += 10; };
+      for (let k = 0; k < 5; k++) for (let i = 0; i < 8; i++) { const A = (k * 9 + i) * 6, B = A + 6, C = A + 54, D = C + 6; put(A); put(B); put(C); put(B); put(D); put(C); }
+    };
     const hip = at(-.05, .86 - c * .28, -.14 * c), chest = at(.04, 1.36 - c * .42, .12 * c + curl), head = at(.12, 1.68 - c * .46, .16 * c + curl * 1.6), kF = at(.3, .5 - c * .1, .16 * c), kB = at(-.3, .5 - c * .1, .16 * c), aF = deck(.27, .12, 0), aB = deck(-.27, .12, 0);
     for (const z of [-.09, 0, .09]) { cap(deck(-.6, .05, z), deck(.6, .05, z), .04, .04, BOARD); cap(deck(.6, .05, z), deck(.78, .12, z * .7), .04, .03, BOARD); cap(deck(-.6, .05, z), deck(-.78, .12, z * .7), .04, .03, BOARD); }; cap(aF, kF, .085, .1, BLACK); cap(kF, hip, .1, .13, BLACK); cap(aB, kB, .085, .1, BLACK); cap(kB, hip, .1, .13, BLACK);
     cap(hip, chest, .17, .2, RED); const hF = at(.62, 1.1 - c * .3, .22 - tilt * .3), hB = at(-.58, 1.12 - c * .3, .18 + tilt * .3), eF = at(.36, 1.12 - c * .36, .1), eB = at(-.32, 1.14 - c * .36, .08); cap(chest, eF, .1, .075, RED); cap(eF, hF, .075, .055, RED); cap(chest, eB, .1, .075, RED); cap(eB, hB, .075, .055, RED); cap(hF, hF, .07, .07, BLACK); cap(hB, V.add(hB, [0, .01, 0]), .07, .07, BLACK);
     cap(head, V.add(head, V.mul(u, .06)), .125, .135, RED); cap(V.add(head, V.mul(f, .07)), V.add(head, V.add(V.mul(f, .075), V.mul(u, .05))), .085, .085, GOG); cap(V.add(head, V.mul(u, -.12)), head, .06, .07, SKIN);
-    const T = [], q = this.trail; for (let i = 1; i < q.length; i++) { const a = q[i - 1], b = q[i]; if (!a.g || !b.g || Math.hypot(a.p[0] - b.p[0], a.p[2] - b.p[2]) > 4) continue; const al = i => Math.min(1, i / 120) * .5, v = (e, k, i) => { const x = e.p[0] + e.s[0] * k * e.w, z = e.p[2] + e.s[2] * k * e.w; return [x, this.w.height(x, z) + .05, z, 0, 1, 0, k, 1, 0, al(i)]; }; const A = v(a, -1, i - 1), B = v(a, 1, i - 1), C = v(b, -1, i), D = v(b, 1, i); T.push(...A, ...B, ...C, ...B, ...D, ...C); }
+    const q = this.trail, T = this.ribbon ??= new Float32Array(900 * 60); let t = 0;
+    const put = (e, k, al) => { const p = e.edge ??= [-1, 1].flatMap(k => { const x = e.p[0] + e.s[0] * k * e.w, z = e.p[2] + e.s[2] * k * e.w; return [x, this.w.height(x, z) + .05, z]; }), c = k < 0 ? 0 : 3; T[t] = p[c]; T[t + 1] = p[c + 1]; T[t + 2] = p[c + 2]; T[t + 3] = 0; T[t + 4] = 1; T[t + 5] = 0; T[t + 6] = k; T[t + 7] = 1; T[t + 8] = 0; T[t + 9] = al; t += 10; };
+    for (let i = 1; i < q.length; i++) { const a = q[i - 1], b = q[i]; if (!a.g || !b.g || Math.hypot(a.p[0] - b.p[0], a.p[2] - b.p[2]) > 4) continue; const m = Math.min(1, (i - 1) / 120) * .5, n = Math.min(1, i / 120) * .5; put(a, -1, m); put(a, 1, m); put(b, -1, n); put(a, 1, m); put(b, 1, n); put(b, -1, n); }
     const pf = this.out ??= new Float32Array(PUFFS * 5), q9 = this.pf; for (let i = 0; i < this.pn; i++) { const o = i * 9, k = i * 5; pf[k] = q9[o]; pf[k + 1] = q9[o + 1]; pf[k + 2] = q9[o + 2]; pf[k + 3] = q9[o + 6]; pf[k + 4] = q9[o + 8] * Math.min(1, q9[o + 7] * 2.5); }
-    return { actor: new Float32Array(o), trail: new Float32Array(T), puff: pf.subarray(0, this.pn * 5), stamps: this.stamps, stampBase: this.stampBase, rider: [this.pos[0], this.pos[1] + .7, this.pos[2], 1] };
+    return { actor: o.subarray(0, used), trail: T.subarray(0, t), puff: pf.subarray(0, this.pn * 5), stamps: this.stamps, stampBase: this.stampBase, rider: [this.pos[0], this.pos[1] + .7, this.pos[2], 1] };
   }
 }

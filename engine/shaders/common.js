@@ -111,7 +111,7 @@ export const frameWGSL = /* wgsl */`
 struct Frame { vp: mat4x4f, prevVp: mat4x4f, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, res: vec4f, misc: vec4f, casc: array<vec4f,4>, lr: vec4f, lu: vec4f, rider: vec4f, mb: vec4f, fx: vec4f, tk: vec4f }
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(0) @binding(1) var hT: texture_2d<f32>; @group(0) @binding(2) var nT: texture_2d<f32>; @group(0) @binding(3) var mT: texture_2d<f32>; @group(0) @binding(4) var noiseT: texture_2d<f32>;
-@group(0) @binding(5) var smp: sampler; @group(0) @binding(6) var smpC: sampler_comparison; @group(0) @binding(7) var shT: texture_depth_2d_array; @group(0) @binding(8) var shW: texture_depth_2d; @group(0) @binding(9) var trackT: texture_2d<f32>; @group(0) @binding(10) var clampT: sampler;
+@group(0) @binding(5) var smp: sampler; @group(0) @binding(6) var smpC: sampler_comparison; @group(0) @binding(7) var shT: texture_depth_2d_array; @group(0) @binding(8) var shW: texture_depth_2d; @group(0) @binding(9) var trackT: texture_2d<f32>;
 const SUNC=vec3f(2.25,1.50,1.13); const SKYC=vec3f(.080,.108,.228); const BOUNCE=vec3f(.10,.085,.10);
 const NEEDLE=vec3f(.021,.025,.020); const SNOW=vec3f(.86,.85,.86);
 // Switching on the Christmas lights eases the scene to dusk (fx.y, 0 to 1), so the bulbs carry it.
@@ -143,27 +143,51 @@ fn blink(seed: f32, k: u32) -> f32 { let w=sin(6.2831853*(F.misc.x*(.35+.4*fract
 struct FOut { @location(0) c: vec4f }
 `;
 
-/** The board's track near the rider: r = depth pressed in, g = height of the snow pushed up beside it, in metres. */
-export const TRACK = { size: 2048, half: 25.6 };
+/**
+ * The board's track near the rider: r = depth pressed in, g = height of the snow pushed up beside it, in metres.
+ * The map wraps round like a torus, so riding on only clears the strip that comes into view. Each slice is worked out once,
+ * clumps and crumbled edges included, over the few texels it touches. Drawing then only has to read the result.
+ */
+export const TRACK = { size: 2048, half: 25.6, batch: 64 };
 export const trackWGSL = /* wgsl */`
-@group(0) @binding(0) var<uniform> C: vec4f;
-struct VO { @builtin(position) pos: vec4f, @location(0) x: f32, @location(1) s: vec4f, @location(2) side: f32 }
-// a, b: slice centre and unit right vector. m: half widths at a and b, depth, berm.
-@vertex fn vs(@builtin(vertex_index) i: u32,@location(0) a: vec4f,@location(1) b: vec4f,@location(2) m: vec4f,@location(3) side: f32) -> VO {
-  let u=f32(i&1u)*2.-1.; let t=f32(i>>1u); let w=mix(m.x,m.y,t); let x=u*(w+.45);
-  let p=mix(a.xy,b.xy,t*1.04-.02)+normalize(mix(a.zw,b.zw,t))*x; let q=(p-C.xy)/C.z;
-  return VO(vec4f(q.x,-q.y,0.,1.),x,vec4f(w,m.zw,0.),side); }
-@fragment fn fs(i: VO) -> @location(0) vec4f {
-  let w=i.s.x; let k=i.x/w; let out=abs(i.x)-w;
-  // The working edge cuts deepest; the far edge barely touches
-  let tilt=mix(1.,.35+.65*saturate(.5-.5*k*sign(i.side)),abs(i.side));
-  let depth=i.s.y*tilt*(1.-smoothstep(-.035,.03,out));
-  let s=mix(1.,.25+1.1*saturate(.5+.5*sign(i.x)*sign(i.side)),abs(i.side));
-  let d=(out-.07)/select(.13,.055,out<.07); return vec4f(depth,i.s.z*s*exp(-d*d),0.,1.); }
+const N=2048; const PX=.025;
+// a, b: slice centre and unit right vector. m: half widths at a and b, depth, berm. e.x: which side the edge is on.
+struct Slice { a: vec4f, b: vec4f, m: vec4f, e: vec4f }
+@group(0) @binding(0) var<uniform> B: vec4i; // first texel (world), number of slices
+@group(0) @binding(1) var<storage,read> S: array<Slice>;
+@group(0) @binding(2) var<storage,read_write> map: array<u32>;
+fn at(q: vec2i) -> u32 { let c=vec2u(((q%N)+N)%N); return c.y*u32(N)+c.x; }
+fn rnd(q: vec2i) -> f32 { var h=u32(q.x)*374761393u+u32(q.y)*668265263u; h=(h^(h>>13u))*1274126177u; return f32((h^(h>>16u))&65535u)/65535.; }
+fn vn(p: vec2f) -> f32 { let i=vec2i(floor(p)); let f=fract(p); let u=f*f*(3.-2.*f);
+  return mix(mix(rnd(i),rnd(i+vec2i(1,0)),u.x),mix(rnd(i+vec2i(0,1)),rnd(i+vec2i(1,1)),u.x),u.y); }
+/** Rounded lumps with narrow gaps between them. */
+fn lump(p: vec2f) -> f32 { let n=vn(p)*2.-1.; return 1.-n*n; }
+fn cross2(a: vec2f, b: vec2f) -> f32 { return a.x*b.y-a.y*b.x; }
+@compute @workgroup_size(8,8) fn wipe(@builtin(global_invocation_id) id: vec3u) { map[at(B.xy+vec2i(id.xy))]=0u; }
+@compute @workgroup_size(8,8) fn press(@builtin(global_invocation_id) id: vec3u) {
+  let q=B.xy+vec2i(id.xy); let p=(vec2f(q)+.5)*PX; let c=at(q); var o=unpack2x16float(map[c]); let was=o;
+  for(var k=0;k<B.z;k++){
+    let s=S[k]; let d=s.b.xy-s.a.xy; let e=p-s.a.xy; var t=.5; var x=0.;
+    // Where the point lies along and across the slice. The slice fans out in a turn, hence the second round.
+    for(var j=0;j<3;j++){ let r=normalize(mix(s.a.zw,s.b.zw,clamp(t,0.,1.))); let D=cross2(d,r); if(abs(D)<1e-4){ t=-9.; break; } t=cross2(e,r)/D; x=cross2(d,e)/D; }
+    if(t<-.05||t>1.05){continue;} let w=mix(s.m.x,s.m.y,clamp(t,0.,1.)); let out=abs(x)-w; if(out>.9){continue;}
+    let soft=smoothstep(.05,.2,s.m.z); let side=s.e.x; let turn=abs(side);
+    // Deep snow crumbles in at the edge; a hard piste keeps a clean cut
+    let edge=out+(vn(p*9.)-.5)*mix(.012,.09,soft)+(vn(p*27.)-.5)*mix(.008,.03,soft);
+    // The working edge cuts deepest; the far edge barely touches
+    let tilt=mix(1.,.35+.65*saturate(.5-.5*x/w*sign(side)),turn);
+    let depth=s.m.z*tilt*(1.-smoothstep(-.035-.04*soft,.03+.07*soft,edge))*(1.-.16*soft*lump(p*6.5));
+    let heap=mix(1.,.25+1.1*saturate(.5+.5*sign(x)*sign(side)),turn); let b=(edge-.07)/select(.13+.05*soft,.055,edge<.07);
+    let clod=.16+.52*lump(p*7.3)+.34*lump(p*17.+5.)+.12*vn(p*41.);
+    // The faint skirt tells the terrain shader that a track is close by
+    o=max(o,vec2f(depth,max(s.m.w*heap*exp(-b*b)*clod,1e-4*(1.-smoothstep(.7,.9,out)))));
+  }
+  if(any(o!=was)){ map[c]=pack2x16float(o); }
+}
 `;
 /** Reads that track for the terrain and the distant ribbon. */
 export const trackReadWGSL = /* wgsl */`
 fn trackIn(p: vec2f) -> f32 { let q=abs(p-F.tk.xy)/F.tk.z; return F.tk.w*(1.-smoothstep(.86,.98,max(q.x,q.y))); }
-fn trackAt(p: vec2f) -> vec2f { return textureSampleLevel(trackT,clampT,(p-F.tk.xy)/F.tk.z*.5+.5,0.).xy; }
-fn trackH(p: vec2f) -> f32 { let t=trackAt(p); let clod=textureSampleLevel(noiseT,smp,p*1.7,0.).w*.7+textureSampleLevel(noiseT,smp,p*5.3,0.).z*.6; return t.y*clod*(1.-smoothstep(0.,.02,t.x))-t.x; }
+fn trackAt(p: vec2f) -> vec2f { return textureSampleLevel(trackT,smp,p/(F.tk.z*2.),0.).xy; }
+fn trackH(p: vec2f) -> f32 { let t=trackAt(p); return t.y*(1.-smoothstep(0.,.02,t.x))-t.x; }
 `;

@@ -119,22 +119,23 @@ struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f }
   let w=vec3f(xz.x,h,xz.y); return VO(F.vp*vec4f(w,1.),w); }
 @fragment fn fs(i: VO) -> FOut {
   let p=i.w.xz; let uv=(p+HALF)/WORLD+.5/f32(HRES); var g=textureSample(nT,smp,uv).xy; let m=textureSample(mT,smp,uv); let d=distance(i.w,F.eye.xyz);
-  let pr=vec2f(p.x*.829-p.y*.559,p.x*.559+p.y*.829); let ps=vec2f(p.x*.423+p.y*.906,p.y*.423-p.x*.906); let a=textureSample(noiseT,smp,pr/61.); let b=textureSample(noiseT,smp,ps/vec2f(9.3,14.1)); let c=textureSample(noiseT,smp,p/1.9); let e=textureSample(noiseT,smp,p/410.);
+  let pr=vec2f(p.x*.829-p.y*.559,p.x*.559+p.y*.829); let ps=vec2f(p.x*.423+p.y*.906,p.y*.423-p.x*.906); let a=textureSample(noiseT,smp,pr/61.); let b=textureSample(noiseT,smp,ps/vec2f(9.3,14.1)); let c=textureSample(noiseT,smp,vec2f(p.x*.94+p.y*.34,p.y*.94-p.x*.34)/vec2f(7.4,2.3)); let e=textureSample(noiseT,smp,p/410.);
   let near=1.-smoothstep(60.,240.,d); let rn=a.z*.5+b.z*.3+e.z*.45-.62;
   var rock=smoothstep(.40,.62,m.x+rn*.75*smoothstep(.02,.35,m.x));
-  g+=(a.xy-.5)*mix(.10,.9,rock)+(b.xy-.5)*mix(.085,.7,rock)*(1.-smoothstep(300.,1400.,d))+(c.xy-.5)*.16*near;
+  // Snow lies in wide, round cushions, carved into ripples by the wind in patches and smooth between them. Rock keeps all of its detail.
+  let windy=.035+.17*smoothstep(.50,.66,a.z*.6+b.z*.4);
+  g+=(a.xy-.5)*mix(.13,.9,rock)+(b.xy-.5)*mix(.055,.7,rock)*(1.-smoothstep(300.,1400.,d))+(c.xy-.5)*mix(windy*(1.-smoothstep(50.,220.,d)),.16*near,rock);
   // Board track: real depth, so the view slides across the groove and the low sun shades its walls
   var press=0.; var sunk=0.; let tw=trackIn(p)*(1.-smoothstep(30.,55.,d));
-  if(tw>0.){
-    let v=(i.w-F.eye.xyz)/d; let slide=v.xz/max(-v.y,.16); var q=p; for(var k=0;k<4;k++){ q=p-slide*trackH(q); }
-    let e=.03+d*.0009; let h=trackH(q); let grad=vec2f(trackH(q+vec2f(e,0.))-trackH(q-vec2f(e,0.)),trackH(q+vec2f(0.,e))-trackH(q-vec2f(0.,e)))/(2.*e);
-    if(any(grad!=vec2f(0.))||h!=0.){
-      g=mix(g,g*(1.-.6*smoothstep(0.,.02,-h))+clamp(grad,vec2f(-1.6),vec2f(1.6)),tw); press=tw*smoothstep(0.,.14,-h);
-      let along=normalize(SUN.xz); let rise=SUN.y/length(SUN.xz); var top=0.; for(var k=1;k<=6;k++){ let s=f32(k*k)*.022; top=max(top,trackH(q+along*s)-h-s*rise); } sunk=tw*smoothstep(0.,.035,top);
-    }
+  if(tw>0.&&any(trackAt(p)>vec2f(0.))){
+    let v=(i.w-F.eye.xyz)/d; let slide=v.xz/max(-v.y,.16); var q=p-slide*trackH(p); q=p-slide*trackH(q);
+    let e=.03+d*.0009; let x0=trackH(q-vec2f(e,0.)); let x1=trackH(q+vec2f(e,0.)); let y0=trackH(q-vec2f(0.,e)); let y1=trackH(q+vec2f(0.,e));
+    let h=(x0+x1+y0+y1)*.25; let grad=vec2f(x1-x0,y1-y0)/(2.*e);
+    g=mix(g,g*(1.-.6*smoothstep(0.,.02,-h))+clamp(grad,vec2f(-1.6),vec2f(1.6)),tw); press=tw*smoothstep(0.,.14,-h);
+    let along=normalize(SUN.xz); let rise=SUN.y/length(SUN.xz); var top=0.; for(var k=1;k<=4;k++){ let s=f32(k*k)*.035; top=max(top,trackH(q+along*s)-h-s*rise); } sunk=tw*smoothstep(0.,.035,top);
   }
   let n=normalize(vec3f(-g.x,1.,-g.y));
-  let rc=mix(vec3f(.036,.043,.060),vec3f(.105,.112,.135),saturate(a.z*.8+b.w*.4))*(.7+.6*e.z); let ice=smoothstep(.60,.80,e.z*.6+a.w*.5)*smoothstep(1.1,1.7,length(g)); var alb=mix(SNOW*(.93+.1*b.z),mix(rc,vec3f(.17,.25,.34),ice*.55),rock);
+  let rc=mix(vec3f(.036,.043,.060),vec3f(.105,.112,.135),saturate(a.z*.8+b.w*.4))*(.7+.6*e.z); let ice=smoothstep(.60,.80,e.z*.6+a.w*.5)*smoothstep(1.1,1.7,length(g)); var alb=mix(SNOW*(.955+.05*b.z),mix(rc,vec3f(.17,.25,.34),ice*.55),rock);
   var sh=textureSampleBias(mT,smp,uv,1.6).w; if(sh>.01){ sh*=shadowSoft(i.w+n*.1,i.pos.xy); } sh*=1.-.85*sunk;
   // Rider's contact shadow: closest approach of the sun ray to a capsule
   { let q=F.rider.xyz-i.w; let t=dot(q,SUN); if(t>-.5&&t<14.&&F.rider.w>0.){ let v=q-SUN*t; sh*=smoothstep(.12,.55,length(v*vec3f(1.,.55,1.))); } }

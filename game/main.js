@@ -1,4 +1,5 @@
-import { GPU } from '../engine/gpu.js'; import { World } from '../engine/world.js'; import { Renderer } from '../engine/renderer.js'; import { clamp } from '../engine/math.js';
+import { GPU } from '../engine/gpu.js'; import { World } from '../engine/world.js'; import { Pacer } from '../engine/pace.js';
+import { Renderer } from '../engine/renderer.js'; import { clamp } from '../engine/math.js';
 import { CONTROL, Course } from './course.js'; import { sculpt, buildProps, SIDE_TRAILS } from './features.js'; import { Rider } from './rider.js'; import { cinematic, CINE, Chase, Fly } from './cameras.js'; import { Sound } from './sound.js';
 const $ = id => document.getElementById(id), qs = new URLSearchParams(location.search), num = (k, d) => qs.has(k) ? +qs.get(k) : d, manual = qs.has('manual');
 const RIDE_START = 3900, canvas = $('view'), mobile = matchMedia('(pointer: coarse)').matches;
@@ -71,6 +72,7 @@ async function boot() {
   setMode(mode); t = num('t', 0); $('ui').hidden = !hud; $('load').remove();
   window.engine = { gpu, world, R, course, rider, fly, sound, ready: true, bootMs: performance.now() - T0, get mode() { return mode; }, setT: v => { t = v; cut = true; }, tick, setMode, keys, lookAt: (cam) => { cam.cut = cut; cut = false; lastCam = cam; R.render(cam, rider.mesh()); } };
   if (manual) return;
-  const loop = now => { requestAnimationFrame(loop); if (gpu.lost) return; const raw = (now - last) / 1000; last = now; R.paced(raw * 1000); if (raw > 0 && raw < 1) fps += (1 / raw - fps) * .05; tick(clamp(raw, .001, .05)); if (hud && now - hudT > 250) { hudT = now; paint(); } }; requestAnimationFrame(n => { last = n - 16; loop(n); });
+  const pacer = new Pacer(), most = R.opts.budget;
+  const loop = now => { requestAnimationFrame(loop); if (gpu.lost) return; const since = pacer.tick(now - last); last = now; if (!since) return; const raw = since / 1000; R.opts.budget = pacer.budget(most); R.paced(since); if (raw > 0 && raw < 1) fps += (1 / raw - fps) * .05; tick(clamp(raw, .001, .05)); if (hud && now - hudT > 250) { hudT = now; paint(); } }; requestAnimationFrame(n => { last = n - 16; loop(n); });
 }
 boot().catch(e => { console.error(e); const l = $('load'); if (l) l.dataset.failed = 1, l.innerHTML = `<p></p>`, l.firstElementChild.textContent = e.message; });

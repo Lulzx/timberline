@@ -88,7 +88,7 @@ Desktop rendering gradually thins trees below 2.3 pixels of estimated height. Th
 
 On touch devices, the renderer uses a smaller shadow map and terrain grid, draws fewer distant trees with subpixel crowns, and reduces branch detail as the short edge drops toward 540 pixels.
 
-A controller watches GPU time and adjusts clump size to stay inside the budget. If frames are still arriving late, it lowers the resolution by up to a quarter, or further on a GPU that cannot hold about 45 fps, and raises it again within seconds once there is room. High GPU times alone never lower it. If the lowest resolution is still too slow, it also thins distant trees and bulbs. Browsers without GPU timestamps are timed by how long each frame takes to complete, and they start at a lower resolution, as do Intel and software GPUs.
+A controller watches GPU time and adjusts clump size to stay inside the budget. If frames are still arriving late, it lowers the resolution by up to a quarter, or further on a GPU that cannot hold about 45 fps, and raises it again within seconds once there is room. High GPU times alone never lower it. On screens faster than 60 Hz it aims for the screen's full rate, and shows every second frame evenly if that cannot be held. If the lowest resolution is still too slow, it also thins distant trees and bulbs. Browsers without GPU timestamps are timed by how long each frame takes to complete, and they start at a lower resolution, as do Intel and software GPUs.
 
 ## 📁 Layout
 
@@ -110,6 +110,9 @@ node tools/verify.mjs all          # occlusion, riding, course memory and GPU ti
 node tools/ride.mjs                # board physics, with pictures of the track it leaves
 node tools/hits.mjs                # rides into every solid object at two speeds
 node tools/ghost.mjs               # trails left on the sky behind trees at speed
+node tools/trackmap.mjs            # the snow track stays right as its map wraps round
+node tools/ridebench.mjs           # GPU and CPU time per frame while riding
+node tools/pace.mjs                # even frame spacing on 60 to 144 Hz screens (simulated)
 node tools/sound.mjs               # each mode's sound rendered to WAV, with level checks
 node tools/mobile.mjs              # wide phone view at 540p, timed on the host GPU
 node tools/recover.mjs             # resolution climbs back after an overload
