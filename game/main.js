@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id), qs = new URLSearchParams(location.s
 const RIDE_START = 3900, canvas = $('view'), mobile = matchMedia('(pointer: coarse)').matches;
 async function boot() {
   const gpu = await GPU.create(canvas), T0 = performance.now(), world = await World.create(gpu, CONTROL, m => $('load').firstElementChild.textContent = m, { sculpt, sideTrails: SIDE_TRAILS }), course = new Course(world.piste); $('load').firstElementChild.textContent = 'Compiling shaders';
-  const R = await Renderer.create(gpu, world, { statics: buildProps(world, course), budget: num('budget', 11), lod: num('lod', 4.2), adaptive: !qs.has('fixed') && !manual });
+  const R = await Renderer.create(gpu, world, { mobile, statics: buildProps(world, course), budget: num('budget', 11), lod: num('lod', mobile ? 5.5 : 4.2), adaptive: !qs.has('fixed') && !manual });
   let mode = qs.get('mode') ?? 'cine', t = num('t', 0), last = 0, hud = !qs.has('nohud'), paused = false, cut = true, lastCam;
   const rider = new Rider(world, course), chase = new Chase(), fly = new Fly(), keys = new Set(), inp = { x: 0, y: 0, mx: 0, my: 0 }, touch = { x: 0, brake: false, jump: false };
   // Budget pixels across both orientations. A height cap alone undersamples

@@ -66,6 +66,7 @@ fn lit(alb: vec3f, n: vec3f, sh: f32, ao: f32, wrap: f32) -> vec3f { let nl=max(
   let s=smoothstep(.36,.70,nz.z+.04); let alb=mix(NEEDLE,SNOW,s*.66+.03); let c=lit(alb,n,i.sh*(.32+.36*i.uv.x),.34+.22*i.uv.x,.12); return FOut(vec4f(fogged(c,i.w),1.)); }
 `;
 export const terrainWGSL = viewWGSL + frameWGSL + /* wgsl */`
+override PATCH: f32 = 48.;
 // Grid vertices always land on height texels, including the clamped border.
 fn gridHeight(p: vec2f) -> f32 {
   return textureLoad(hT,clamp(vec2i((p+HALF)/CELL),vec2i(0),vec2i(HRES-1)),0).x;
@@ -77,7 +78,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f }
   // unmorphed there (at most 2.5 parent patches). Keep xz fixed and
   // interpolate heights onto the parent edge or its anti-diagonal.
   let d=max(abs(p.x-F.eye.x),abs(p.y-F.eye.z))/s;
-  let m=smoothstep(121.,143.,d)*inst.w;
+  let m=smoothstep(2.5*PATCH+1.,3.*PATCH-1.,d)*inst.w;
   var h=gridHeight(p);
   let delta=fract(g*.5)*vec2f(2.,-2.)*s;
   if(m>0. && any(delta!=vec2f(0.))){

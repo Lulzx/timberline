@@ -1,6 +1,6 @@
 import { wgslConfig } from '../config.js';
 export const viewWGSL = wgslConfig + /* wgsl */`
-struct View { vp: mat4x4f, prevVp: mat4x4f, planes: array<vec4f,4>, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, lod: vec4f, range: vec4u, hzb: vec2f, pixelScale: f32 }
+struct View { vp: mat4x4f, prevVp: mat4x4f, planes: array<vec4f,4>, eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, lod: vec4f, range: vec4u, hzb: vec2f, pixelScale: f32, mobile: f32 }
 struct Tree { p: vec3f, s: f32, rot: f32, v: u32, tint: f32 }
 fn tileOrigin(t: u32) -> vec2f { return vec2f(f32(t%TILES),f32(t/TILES))*TILE-HALF; }
 fn unpackTree(i: u32, d: vec2u) -> Tree { let o=tileOrigin(i/SLOTS); let l=vec2f(f32(d.x&4095u),f32((d.x>>12u)&4095u))/4095.*TILE;
@@ -69,9 +69,16 @@ fn push(b: u32, x: u32) { let at=atomicAdd(&cnt[2u+b],1u); if(at<BIN_CAP[b]){lis
   let ch=chunks[wg.x]; let t=ch>>2u; let k=(ch&3u)*128u+li; if(k>=tiles[t].count){return;}
   let i=t*SLOTS+k; let tr=unpackTree(i,trees[i]); let h=tr.s*TREE_H; let c=tr.p+vec3f(0.,h*.5,0.);
   if(!inFrustum(c,h*.56)){return;}
+  let px=treePx(V,tr);
+  // Thin subpixel-width crowns gradually with a stable per-tree threshold.
+  // Keep full coverage nearby and in the baked and dynamic shadow maps.
+  if(V.mobile>.5 && px<4.){
+    let rank=f32((i*2654435769u)>>16u)/65536.;
+    if(rank>.18+.82*smoothstep(.6,4.,px)){return;}
+  }
   let r=tr.s*3.3; if(occluded(tr.p+vec3f(-r,-.5,-r),tr.p+vec3f(r,h+.5,r))){atomicAdd(&cnt[10],1u); return;}
 
-  let px=treePx(V,tr); let N=wanted(px,V);
+  let N=wanted(px,V);
   if(N>f32(MID)){ let at=atomicAdd(&cnt[1],1u); if(at<NEAR_CAP){nearT[at]=i;} return; }
   if(N>256.){push(1u,i);} else if(N>128.){push(2u,i);} else if(N>64.){push(3u,i);} else if(N>34.){push(4u,i);} else if(px>select(11.*V.pixelScale,V.lod.y*2.6,V.eye.w>.5)){push(5u,i);} else {push(6u,i);}
 }

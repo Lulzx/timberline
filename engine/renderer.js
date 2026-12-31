@@ -4,7 +4,7 @@ import { buildTrees } from './treegen.js';
 import { cullWGSL, argsWGSL, hzbWGSL } from './shaders/common.js';
 import { depthWGSL, treeWGSL, terrainWGSL, actorWGSL, postWGSL } from './shaders/scene.js';
 
-const NEARZ = .3, SH = 2048, HDR = 'rgba16float', PATCH = 48;
+const NEARZ = .3, HDR = 'rgba16float';
 const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
 /** Cached shadow clipmap: each level redraws only when the camera has moved `slack` of its radius. */
 const CASCADES = [{ r: 42, tgt: 3.4, slices: 1 }, { r: 170, tgt: 3.2, slices: 4 }, { r: 650, tgt: 5, slices: 10 }];
@@ -14,10 +14,12 @@ export class Renderer {
 
   async #init() {
     const { gpu, world } = this, { device } = gpu, S = GPUBufferUsage, T = GPUTextureUsage, VS = 1, FS = 2, CS = 4;
+    const PATCH = this.patchSize = this.opts.mobile ? 32 : 48;
+    const SH = this.shadowSize = this.opts.mobile ? 1024 : 2048;
     const trees = buildTrees(); this.clumps = gpu.bufferFrom(trees.clumps, S.STORAGE, 'clumps'); this.bounds = gpu.bufferFrom(trees.bounds, S.STORAGE, 'bounds');
     this.frameU = gpu.buffer(352, S.UNIFORM | S.COPY_DST); this.fd = new Float32Array(88);
     this.noise = makeNoise(gpu);
-    this.samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 });
+    this.samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: this.opts.mobile ? 2 : 8 });
     this.clampS = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.cmp = device.createSampler({ compare: 'greater-equal', magFilter: 'linear', minFilter: 'linear' });
     this.shadowT = gpu.texture(SH, SH, 'depth32float', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING, { layers: 4, label: 'shadow clipmap' });
@@ -43,7 +45,7 @@ export class Renderer {
     for (let b = 0; b < 7; b++) { const far = b > 4;
       set('tree' + b, rp({ layout: pl(L.frame, L.tree), vertex: { module: mod.tree, entryPoint: far ? 'vFar' : 'vMesh', constants: { ...con(b), VSH: b > 0 ? 1 : 0 } }, fragment: { module: mod.tree, entryPoint: far ? 'fFar' : 'fMesh', constants: far ? {} : { VSH: b > 0 ? 1 : 0 }, targets: [{ format: HDR }] }, primitive: { cullMode: 'none' }, depthStencil: ds() }));
       for (const [k, format] of [['dep', 'depth32float'], ['wdep', 'depth16unorm']]) set(k + b, rp({ layout: pl(L.empty, L.tree), vertex: { module: mod.depth, entryPoint: far ? 'dFar' : 'dMesh', constants: con(b) }, depthStencil: ds({ format }) })); }
-    set('terrain', rp({ layout: pl(L.frame), vertex: { module: mod.terr, entryPoint: 'vs', buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }, { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }] }] }, fragment: { module: mod.terr, entryPoint: 'fs', targets: [{ format: HDR }] }, primitive: { cullMode: 'back', frontFace: 'cw' }, depthStencil: ds() }));
+    set('terrain', rp({ layout: pl(L.frame), vertex: { module: mod.terr, entryPoint: 'vs', constants: { PATCH }, buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }, { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }] }] }, fragment: { module: mod.terr, entryPoint: 'fs', targets: [{ format: HDR }] }, primitive: { cullMode: 'back', frontFace: 'cw' }, depthStencil: ds() }));
     set('sky', rp({ layout: pl(L.frame), vertex: { module: mod.terr, entryPoint: 'vsky' }, fragment: { module: mod.terr, entryPoint: 'fsky', targets: [{ format: HDR }] }, depthStencil: ds({ depthCompare: 'equal', depthWriteEnabled: false }) }));
     const actV = [{ arrayStride: 40, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x4' }] }];
     const blend = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
@@ -77,7 +79,7 @@ export class Renderer {
   #writeView(s, o) {
     s.tileGroups = Math.ceil((o.tiles ? o.tiles[1] - o.tiles[0] : TILES * TILES) / 64);
     const f = new Float32Array(s.ud), u = new Uint32Array(s.ud); f.set(o.vp, 0); f.set(o.prevVp ?? o.vp, 16); o.planes.forEach((p, i) => f.set(p, 32 + i * 4)); f.set([...o.eye, o.ortho ? 1 : 0], 48); f.set([...o.right, 0], 52); f.set([...o.up, 0], 56); f.set([...o.fwd, 0], 60);
-    f.set([o.focal, o.tgt, o.occ ? 1 : 0, NEARZ], 64); u.set([o.tiles?.[0] ?? 0, o.tiles?.[1] ?? TILES * TILES, 0, 0], 68); f.set([this.hz?.w ?? 1, this.hz?.h ?? 1, o.ortho ? 1 : this.h / 1080, 0], 72); this.gpu.queue.writeBuffer(s.u, 0, s.ud);
+    f.set([o.focal, o.tgt, o.occ ? 1 : 0, NEARZ], 64); u.set([o.tiles?.[0] ?? 0, o.tiles?.[1] ?? TILES * TILES, 0, 0], 68); f.set([this.hz?.w ?? 1, this.hz?.h ?? 1, o.scale ?? 1, this.opts.mobile && !o.ortho ? 1 : 0], 72); this.gpu.queue.writeBuffer(s.u, 0, s.ud);
   }
   #cull(enc, s, name) {
     enc.clearBuffer(s.cnt); const p = enc.beginComputePass({ timestampWrites: this.gpu.timer.pass(name) }), run = (k, bg, ind, off) => { p.setPipeline(this.P[k]); p.setBindGroup(0, bg); ind ? p.dispatchWorkgroupsIndirect(ind, off) : p.dispatchWorkgroups(k === 'cullTiles' ? s.tileGroups : 1); };
@@ -98,7 +100,7 @@ export class Renderer {
     }
   }
   #updateCascades(cam) {
-    const want = CASCADES.map((c, i) => { const h = V.norm([cam.fwd[0], 0, cam.fwd[2]]), g = [cam.eye[0] + h[0] * c.r * .62, 0, cam.eye[2] + h[2] * c.r * .62]; g[1] = this.world.height(g[0], g[2]); const tx = 2 * c.r / SH, a = Math.round(V.dot(g, LR) / tx) * tx, b = Math.round(V.dot(g, LU) / tx) * tx, o = this.casc[i]; return { a, b, z: g[2], err: o ? Math.max(Math.abs(a - o[0]) / c.r, Math.abs(b - o[1]) / (c.r * .4)) : 9 }; });
+    const want = CASCADES.map((c, i) => { const h = V.norm([cam.fwd[0], 0, cam.fwd[2]]), g = [cam.eye[0] + h[0] * c.r * .62, 0, cam.eye[2] + h[2] * c.r * .62]; g[1] = this.world.height(g[0], g[2]); const tx = 2 * c.r / this.shadowSize, a = Math.round(V.dot(g, LR) / tx) * tx, b = Math.round(V.dot(g, LU) / tx) * tx, o = this.casc[i]; return { a, b, z: g[2], err: o ? Math.max(Math.abs(a - o[0]) / c.r, Math.abs(b - o[1]) / (c.r * .4)) : 9 }; });
     // One redraw at a time, spread over `slices` frames into a spare layer, then swapped in. Camera cuts redraw at once.
     let n = 0; const cut = want.some(w => w.err > .75);
     if (cut) { this.job = null; want.forEach((w, i) => { if (w.err > .75) { this.#startCascade(i, w); while (this.job) { this.#sliceCascade(); n++; } } }); }
@@ -107,7 +109,7 @@ export class Renderer {
   }
   #startCascade(i, w) {
     const c = CASCADES[i], reach = c.r * 1.75 + 80, row = z => clamp(Math.floor((z + WORLD / 2) / 64), 0, TILES), a = row(w.z - reach), b = row(w.z + reach) + 1;
-    this.job = { i, c, w, view: this.#orthoView(w.a, w.b, c.r, c.r * .4, c.tgt, SH / (2 * c.r)), a, b: Math.min(b, TILES), k: 0 };
+    this.job = { i, c, w, view: this.#orthoView(w.a, w.b, c.r, c.r * .4, c.tgt, this.shadowSize / (2 * c.r)), a, b: Math.min(b, TILES), k: 0 };
   }
   #sliceCascade() {
     const J = this.job, { i, c, w } = J, r = k => J.a + Math.round((J.b - J.a) * k / c.slices);
@@ -130,6 +132,7 @@ export class Renderer {
   // Cache their range so the frustum can reject whole patches above/below view.
   patchBounds = new Map();
   #patchBounds(x, z, step) {
+    const PATCH = this.patchSize;
     const key = `${step}/${x}/${z}`;
     let bounds = this.patchBounds.get(key);
     if (bounds) return bounds;
@@ -147,6 +150,7 @@ export class Renderer {
     return bounds;
   }
   #terrainPatches(cam, planes) {
+    const PATCH = this.patchSize;
     const out = [], e = cam.eye, HALF = WORLD / 2; let inner = null;
     for (let l = 0; l < 5; l++) { const s = CELL * 2 ** l, ps = PATCH * s, cx = l === 4 ? 0 : Math.round(e[0] / (2 * ps)) * 2 * ps, cz = l === 4 ? 0 : Math.round(e[2] / (2 * ps)) * 2 * ps;
       // The outer ring must reach both world edges even from a corner.
@@ -158,6 +162,7 @@ export class Renderer {
   }
   /** cam: { eye, fwd, up, fov }. dyn: optional { actor, trail, puff } vertex arrays; rider: [x,y,z,on]. */
   render(cam, dyn = {}) {
+    const PATCH = this.patchSize;
     const { gpu, P } = this, { device, queue } = gpu, W = this.w, H = this.h, o = this.opts, asp = W / H; gpu.timer.begin();
     const right = V.norm(V.cross(cam.fwd, cam.up ?? [0, 1, 0])), up = V.cross(right, cam.fwd), view = viewFrom(cam.eye, right, up, cam.fwd), f = 1 / Math.tan(cam.fov / 2);
     if (cam.cut) this.valid = false; const i = this.frame % 16 + 1, hal = (i, b) => { let r = 0, k = 1; while (i) { k /= b; r += k * (i % b); i = i / b | 0; } return r - .5; }, jx = o.taa ? hal(i, 2) : 0, jy = o.taa ? hal(i, 3) : 0;
@@ -165,7 +170,10 @@ export class Renderer {
     this.#updateCascades({ ...cam, right });
     const fd = this.fd, r0 = V.mul(right, asp / f), u0 = V.mul(up, 1 / f); fd.set(vp, 0); fd.set(prev, 16); fd.set([...cam.eye, this.layer[0]], 32); fd.set([...r0, 0], 36); fd.set([...u0, 0], 40); fd.set([...cam.fwd, 0], 44); fd.set([W, H, 1 / W, 1 / H], 48); fd.set([cam.time ?? 0, this.frame, NEARZ, this.valid ? 1 : 0], 52);
     this.casc.forEach((c, i) => fd.set(c, 56 + i * 4)); fd.set(this.worldCasc, 68); fd.set([...LR, this.layer[1]], 72); fd.set([...LU, this.layer[2]], 76); fd.set(dyn.rider ?? [0, 0, 0, 0], 80); fd.set([o.shutter * (cam.shutterScale ?? 1), W * .04, jx, -jy], 84); queue.writeBuffer(this.frameU, 0, fd);
-    this.#writeView(this.main, { vp, prevVp: this.valid ? this.prevDepthVp : vp, planes, eye: cam.eye, right, up, fwd: cam.fwd, focal: f * H / 2, tgt: this.lod * H / 1080, occ: o.occlusion && this.valid && this.hasDepth });
+    // Mobile silhouettes and branches need a minimum size in actual pixels.
+    // Otherwise scaling both focal length and LOD target cancels out at 540p.
+    const scale = Math.max(H / 1080, o.mobile ? .85 / Math.min(asp, 1) : 0);
+    this.#writeView(this.main, { vp, prevVp: this.valid ? this.prevDepthVp : vp, planes, eye: cam.eye, right, up, fwd: cam.fwd, focal: f * H / 2, scale, tgt: this.lod * scale, occ: o.occlusion && this.valid && this.hasDepth });
     const tp = this.#terrainPatches(cam, planes); queue.writeBuffer(this.patches, 0, tp); const nd = {}; for (const k in this.dyn) { const a = dyn[k]; nd[k] = a?.length ? Math.min(a.byteLength, this.dyn[k].size) : 0; if (nd[k]) queue.writeBuffer(this.dyn[k], 0, a.buffer, a.byteOffset, nd[k]); }
     const enc = device.createCommandEncoder(), tw = n => gpu.timer.pass(n); this.#cull(enc, this.main, 'cull');
     { const p = enc.beginRenderPass({ timestampWrites: tw('scene'), colorAttachments: [{ view: this.color.createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }], depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } });
@@ -185,12 +193,14 @@ export class Renderer {
   }
   /** Holds the frame budget by trading clump size (pixels) for time. Tracks the 85th percentile of recent frames. */
   #budget(ms) {
-    this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms; this.onGpu?.(ms); if (!this.opts.adaptive || this.frame < 90) return; // load-time contention is not a signal
+    this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms; this.onGpu?.(ms); if (!this.opts.adaptive || this.frame < (this.opts.mobile ? 30 : 90)) return; // load-time contention is not a signal
     const h = this.recent ??= []; h.push(ms); if (h.length > 30) h.shift(); const peak = [...h].sort((a, b) => a - b)[h.length * .85 | 0];
     const e = peak / (this.opts.budget * .93); this.lod = clamp(this.lod * (e > 1 ? 1 + Math.min(e - 1, .5) * .06 : e < .9 ? 1 - (.9 - e) * .08 : 1), 3, 6.5);
     // Coarsest acceptable detail and still about to miss 60 fps: give up pixels. Merely being over budget is not enough,
     // because a lightly loaded GPU lowers its clock and its times barely fall with resolution.
-    this.hot = this.lod >= 6.5 && peak > Math.max(15.5, this.opts.budget * 1.05) ? (this.hot ?? 0) + 1 : 0; if (this.hot > 90) { this.hot = 0; h.length = 0; if ((this.calm ?? 1e9) < 400) this.patience = Math.min((this.patience ?? 300) * 2, 4800); this.calm = 0; this.onOverload?.(); }
+    // On a phone at 30 fps, waiting 90 frames per resolution step takes
+    // three seconds. One second of sustained overload is enough.
+    this.hot = this.lod >= 6.5 && peak > Math.max(15.5, this.opts.budget * 1.05) ? (this.hot ?? 0) + 1 : 0; if (this.hot > (this.opts.mobile ? 30 : 90)) { this.hot = 0; h.length = 0; if ((this.calm ?? 1e9) < 400) this.patience = Math.min((this.patience ?? 300) * 2, 4800); this.calm = 0; this.onOverload?.(); }
     // Comfortable for a while: ask for resolution back, waiting longer each time a raise did not hold
     else if ((this.calm = (this.calm ?? 0) + 1) > (this.patience ?? 300) && peak < Math.max(14, this.opts.budget)) { this.calm = 0; h.length = 0; this.onHeadroom?.(); }
   }
