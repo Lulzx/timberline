@@ -10,10 +10,12 @@ const LR = V.norm(V.cross([0, 1, 0], SUN)), LU = V.cross(SUN, LR);
 const CASCADES = [{ r: 42, tgt: 3.4, slices: 1, slack: .12 }, { r: 170, tgt: 3.2, slices: 4, slack: .16 }, { r: 650, tgt: 5, slices: 10, slack: .21 }];
 
 export class Renderer {
-  static async create(gpu, world, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, world, frame: 0, lights: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .32, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(); return r; }
+  /** ready: promise of { world, statics }. Shaders compile while the world is still being generated. */
+  static async create(gpu, ready, opts = {}) { const r = new Renderer(); Object.assign(r, { gpu, frame: 0, lights: 0, stats: {}, opts: { budget: 11, lod: 4.2, adaptive: true, occlusion: true, taa: true, shutter: .32, freezeShadows: false, ...opts } }); r.lod = r.opts.lod; await r.#init(ready); return r; }
 
-  async #init() {
-    const { gpu, world } = this, { device } = gpu, S = GPUBufferUsage, T = GPUTextureUsage, VS = 1, FS = 2, CS = 4;
+  async #init(ready) {
+    ready.catch(() => {}); // still reported by the await below
+    const { gpu } = this, { device } = gpu, S = GPUBufferUsage, T = GPUTextureUsage, VS = 1, FS = 2, CS = 4;
     const PATCH = this.patchSize = this.opts.mobile ? 32 : 48;
     const SH = this.shadowSize = this.opts.mobile ? 1024 : 2048;
     const trees = buildTrees(); this.clumps = gpu.bufferFrom(trees.clumps, S.STORAGE, 'clumps'); this.bounds = gpu.bufferFrom(trees.bounds, S.STORAGE, 'bounds');
@@ -33,7 +35,6 @@ export class Renderer {
       cull: gpu.layout([un(CS), st(CS), st(CS), st(CS, 1), st(CS, 1), st(CS, 1), st(CS, 1), st(CS), tex(CS, 'unfilterable-float')], 'cull'), args: gpu.layout([st(CS), st(CS, 1)]),
       hz0: gpu.layout([tex(CS, 'depth'), { visibility: CS, storageTexture: { format: 'r32float' } }]), hz1: gpu.layout([tex(CS, 'unfilterable-float'), { visibility: CS, storageTexture: { format: 'r32float' } }]),
       post: gpu.layout([un(FS | VS), tex(FS), tex(FS), tex(FS, 'depth'), { visibility: FS, sampler: {} }]) };
-    this.frameBG = gpu.group(L.frame, [this.frameU, world.heightTex.createView(), world.normalTex.createView(), world.maskTex.createView(), this.noise.createView(), this.samp, this.cmp, this.shadowT.createView(), this.shadowW.createView()]);
     this.emptyBG = gpu.group(L.empty, []);
     // --- pipelines
     const pl = (...b) => device.createPipelineLayout({ bindGroupLayouts: b });
@@ -55,12 +56,15 @@ export class Renderer {
     set('trail', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vAct', buffers: actV }, fragment: { module: mod.act, entryPoint: 'fTrail', targets: [{ format: HDR, blend }] }, depthStencil: ds({ depthWriteEnabled: false }) }));
     set('puff', rp({ layout: pl(L.frame), vertex: { module: mod.act, entryPoint: 'vPuff', buffers: [{ arrayStride: 20, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32' }] }] }, fragment: { module: mod.act, entryPoint: 'fPuff', targets: [{ format: HDR, blend }] }, primitive: { topology: 'triangle-strip' }, depthStencil: ds({ depthWriteEnabled: false }) }));
     const add = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
-    for (let b = 0; b < 5; b++) set('bulb' + b, rp({ layout: pl(L.frame, L.tree), vertex: { module: mod.bulb, entryPoint: 'vBulb', constants: { BIN: b } }, fragment: { module: mod.bulb, entryPoint: 'fBulb', targets: [{ format: HDR, blend: add }] }, depthStencil: ds({ depthWriteEnabled: false }) }));
+    // Bulbs are not needed for the first frame. The lights wait for them.
+    const bulbs = []; for (let b = 0; b < 5; b++) bulbs.push(() => rp({ layout: pl(L.frame, L.tree), vertex: { module: mod.bulb, entryPoint: 'vBulb', constants: { BIN: b } }, fragment: { module: mod.bulb, entryPoint: 'fBulb', targets: [{ format: HDR, blend: add }] }, depthStencil: ds({ depthWriteEnabled: false }) }).then(v => P['bulb' + b] = v));
     // Bloom is nonnegative and has no stored alpha. Blend using the shader's source alpha.
     this.bloomFormat = device.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : HDR;
     const post = (entryPoint, format, blend) => rp({ layout: pl(L.post), vertex: { module: mod.post, entryPoint: 'vs' }, fragment: { module: mod.post, entryPoint, targets: [{ format, blend }] } });
     set('taa', post('taa', HDR)); set('down', post('down', this.bloomFormat)); set('up', post('upb', this.bloomFormat, { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: {} })); set('final', post('final_', gpu.format));
-    await Promise.all(jobs);
+    const [{ world, statics }] = await Promise.all([ready, ...jobs]); this.world = world;
+    Promise.all(bulbs.map(f => f())).then(() => this.bulbsReady = true, e => console.error(e));
+    this.frameBG = gpu.group(L.frame, [this.frameU, world.heightTex.createView(), world.normalTex.createView(), world.maskTex.createView(), this.noise.createView(), this.samp, this.cmp, this.shadowT.createView(), this.shadowW.createView()]);
     // --- geometry
     const pat = (n, vpc, tris) => { const o = new Uint16Array(n * tris.length); for (let i = 0; i < n; i++) tris.forEach((t, k) => o[i * tris.length + k] = i * vpc + t); return gpu.bufferFrom(o, S.INDEX); };
     const c4 = pat(CLUSTER, 6, [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]), c2 = pat(MID, 4, [0, 1, 2, 1, 3, 2]); this.ib = [c4, c2, c2, c2, c2, pat(32, 7, [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6]), pat(64, 3, [0, 1, 2])];
@@ -74,7 +78,7 @@ export class Renderer {
       }
     }
     this.grid = gpu.bufferFrom(g, S.VERTEX); this.gridI = gpu.bufferFrom(gi, S.INDEX); this.patches = gpu.buffer(512 * 16, S.VERTEX | S.COPY_DST);
-    this.fixed = {}; for (const k of ['props', 'tracks']) if (this.opts.statics?.[k]?.length) this.fixed[k] = { b: gpu.bufferFrom(this.opts.statics[k], S.VERTEX, k), n: this.opts.statics[k].length / 10 };
+    this.fixed = {}; for (const k of ['props', 'tracks']) if (statics?.[k]?.length) this.fixed[k] = { b: gpu.bufferFrom(statics[k], S.VERTEX, k), n: statics[k].length / 10 };
     this.dyn = { actor: dynBuf(gpu, 40 * 6000), trail: dynBuf(gpu, 40 * 6000), puff: dynBuf(gpu, 20 * 1500) };
     // --- per-view GPU lists
     this.dummyHZB = gpu.texture(1, 1, 'r32float', T.TEXTURE_BINDING); this.main = this.#viewSet(); this.shadow = this.#viewSet();
@@ -209,7 +213,7 @@ export class Renderer {
       p.setPipeline(P.sky); p.draw(3);
       if (this.fixed.tracks) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.fixed.tracks.b); p.draw(this.fixed.tracks.n); }
       if (nd.trail) { p.setPipeline(P.trail); p.setVertexBuffer(0, this.dyn.trail); p.draw(nd.trail / 40); } if (nd.puff) { p.setPipeline(P.puff); p.setVertexBuffer(0, this.dyn.puff); p.draw(4, nd.puff / 20); }
-      if (this.lights > 0) { p.setBindGroup(1, this.main.treeBG); for (let b = 0; b < 5; b++) { p.setPipeline(P['bulb' + b]); p.drawIndirect(this.main.args, 172 + b * 16); } } p.end(); }
+      if (this.lights > 0 && this.bulbsReady) { p.setBindGroup(1, this.main.treeBG); for (let b = 0; b < 5; b++) { p.setPipeline(P['bulb' + b]); p.drawIndirect(this.main.args, 172 + b * 16); } } p.end(); }
     if (o.occlusion) { const p = enc.beginComputePass({ timestampWrites: tw('hzb') }); for (let l = 0; l < this.hz.n; l++) { p.setPipeline(l ? P.hzbNext : P.hzbFirst); p.setBindGroup(0, this.hzBG[l]); p.dispatchWorkgroups(Math.ceil(Math.max(1, this.hz.w >> l) / 8), Math.ceil(Math.max(1, this.hz.h >> l) / 8)); } p.end(); }
     const k = this.frame & 1, full = (timestampWrites, pipe, bg, target, load) => { const p = enc.beginRenderPass({ timestampWrites, colorAttachments: [{ view: target.createView(), loadOp: load ? 'load' : 'clear', storeOp: 'store' }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
     full(tw('taa'), P.taa, this.pgTAA[k], this.hist[k]);
