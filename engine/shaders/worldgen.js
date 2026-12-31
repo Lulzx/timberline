@@ -16,7 +16,7 @@ fn spurUV(p: vec2f) -> vec2f { let a=vec2f(-255.,1760.); let b=vec2f(375.,590.);
 fn base(p: vec2f) -> vec2f {
   let w=vec2f(fbm(p/1500.+3.1,4),fbm(p/1500.+41.7,4))*620.;
   var h=300.+p.y*.085+fbm(p/1700.+7.,5)*210.+fbm(p/420.+2.,3)*34.;
-  let a=peak(p,vec2f(-2700.,-1500.),2350.,2050.,w); let b=peak(p,vec2f(-3900.,2100.),1900.,900.,w); let d=peak(p,vec2f(3900.,-3300.),1500.,520.,w);
+  let a=peak(p,vec2f(-3450.,-900.),2350.,2050.,w); let b=peak(p,vec2f(-3900.,2100.),1900.,900.,w); let d=peak(p,vec2f(3900.,-3300.),1500.,520.,w);
   h+=a.x+b.x+d.x;
   var rock=max(a.y*1.35,b.y);
   let rid=ridged((p+w*.5)/1050.+5.,6);
@@ -63,7 +63,9 @@ struct O { @location(0) n: vec2f, @location(1) m: vec4f }
   f*=1.-smoothstep(.62,.86,length(wide)+n*.2);
   f*=1.-smoothstep(.16,.24,big-.02+n*.12);
   { let q=fbm(p/170.+63.,3)+fbm(p/900.+13.,2)*.8; f*=1.-smoothstep(.27,.33,q)*step(p.y,300.); }   // valley glades
-  { let u=spurUV(p); f*=1.-(1.-smoothstep(38.,58.,abs(u.y-14.)+n*22.))*step(-.2,u.x)*step(u.x,1.05); }
+  { let u=spurUV(p); f*=1.-(1.-smoothstep(34.,66.,abs(u.y-14.)+n*34.+fbm(p/24.+17.,2)*46.))*step(-.2,u.x)*step(u.x,1.05); }
+  // Stands along ledge roads (packed below -2) grow in clumps whatever the slope
+  { let st=saturate(-textureLoad(hT,c,0).y-2.); f=max(f,st*.55*smoothstep(.02,.30,fbm(p/64.+71.,3))); if(textureLoad(hT,c,0).y<-1.9){ rock*=.6*smoothstep(.12,.32,n); } }
   f*=1.-smoothstep(.02,.5,piste+n*.25*step(.001,piste));
   f*=1.-smoothstep(.1,.5,rock);
   // Baked terrain sun visibility with a soft penumbra

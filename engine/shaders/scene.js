@@ -37,6 +37,7 @@ fn clip(p: vec3f) -> vec4f { return V.vp*vec4f(p,1.); }
 const head = viewWGSL + 'struct Dummy { x: f32 }\n';
 export const depthWGSL = head + treeVS + /* wgsl */`
 @vertex fn dMesh(@builtin(vertex_index) v: u32,@builtin(instance_index) i: u32) -> @builtin(position) vec4f { return clip(meshVert(v,i).p); }
+@vertex fn dProp(@location(0) p: vec3f) -> @builtin(position) vec4f { return clip(p); }
 @vertex fn dFar(@builtin(vertex_index) v: u32,@builtin(instance_index) i: u32) -> @builtin(position) vec4f { return clip(farVert(v,i).p); }`;
 export const treeWGSL = viewWGSL + frameWGSL + treeVS + /* wgsl */`
 override VSH: bool = false;
@@ -77,11 +78,11 @@ struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f }
   var rock=smoothstep(.40,.62,m.x+rn*.75*smoothstep(.02,.35,m.x));
   g+=(a.xy-.5)*mix(.10,.9,rock)+(b.xy-.5)*mix(.085,.7,rock)*(1.-smoothstep(300.,1400.,d))+(c.xy-.5)*.16*near;
   let n=normalize(vec3f(-g.x,1.,-g.y));
-  let rc=mix(vec3f(.036,.043,.060),vec3f(.105,.112,.135),saturate(a.z*.8+b.w*.4))*(.7+.6*e.z); var alb=mix(SNOW*(.93+.1*b.z),rc,rock);
+  let rc=mix(vec3f(.036,.043,.060),vec3f(.105,.112,.135),saturate(a.z*.8+b.w*.4))*(.7+.6*e.z); let ice=smoothstep(.60,.80,e.z*.6+a.w*.5)*smoothstep(1.1,1.7,length(g)); var alb=mix(SNOW*(.93+.1*b.z),mix(rc,vec3f(.17,.25,.34),ice*.55),rock);
   var sh=textureSampleBias(mT,smp,uv,1.6).w; if(sh>.01){ sh*=shadowSoft(i.w+n*.1,i.pos.xy); }
   // Rider's contact shadow: closest approach of the sun ray to a capsule
   { let q=F.rider.xyz-i.w; let t=dot(q,SUN); if(t>-.5&&t<14.&&F.rider.w>0.){ let v=q-SUN*t; sh*=smoothstep(.12,.55,length(v*vec3f(1.,.55,1.))); } }
-  let nl0=max(dot(n,SUN),0.); let nl=1.2*nl0/(1.+.8*nl0); let canopy=m.y*.55; var col=alb*(SUNC*nl*sh+SKYC*(.8+.2*n.y)*(1.-canopy)+BOUNCE*.25*(1.-canopy));
+  let nl0=max(dot(n,SUN),0.); let nl=1.2*nl0/(1.+.8*nl0); let canopy=m.y*.55; var col=alb*(SUNC*nl*sh+SKYC*(.8+.2*n.y)*clamp(1.+1.5*dot(n.xz,normalize(SUN.xz)),.68,1.8)*(1.-canopy)+BOUNCE*.25*(1.-canopy));
   // Snow glints
   let gl=textureSample(noiseT,smp,p*2.7).w*textureSample(noiseT,smp,p*3.9+.37).w; if(near>.01&&rock<.5){ col+=SUNC*sh*near*smoothstep(.80,.92,gl)*.5; }
   return FOut(vec4f(fogged(col,i.w),1.)); }
@@ -93,7 +94,10 @@ export const actorWGSL = viewWGSL + frameWGSL + /* wgsl */`
 struct VO { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec4f }
 @vertex fn vAct(@location(0) p: vec3f,@location(1) n: vec3f,@location(2) c: vec4f) -> VO { return VO(F.vp*vec4f(p,1.),p,n,c); }
 @fragment fn fAct(i: VO) -> FOut { let n=normalize(i.n); let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(i.c.rgb*(SUNC*max(dot(n,SUN),0.)*sh+SKYC*(.8+.3*n.y)),0.)); }
-@fragment fn fTrail(i: VO) -> FOut { let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(SNOW*(SUNC*.16*sh+SKYC*1.5)*(.86+.3*i.c.r*i.c.r),i.c.a*(1.-smoothstep(.75,1.,abs(i.c.r))))); }
+@fragment fn fProp(i: VO) -> FOut { var n=normalize(i.n); if(dot(n,F.eye.xyz-i.w)<0.){n=-n;} let nz=textureSample(noiseT,smp,i.w.xz*.21+i.w.y*.13); if(i.c.a>1.5){ return FOut(vec4f(fogged(i.c.rgb*2.6,i.w),1.)); }
+  var alb=i.c.rgb*(.75+.5*nz.w); if(i.c.a>.5){ alb=mix(alb,SNOW,smoothstep(.30,.55,n.y+(nz.z-.5)*.5)); }
+  let sh=terrainSun(i.w.xz)*shadow1(i.w+n*.12,.25); return FOut(vec4f(fogged(alb*(SUNC*max(dot(n,SUN),0.)*sh+SKYC*(.75+.35*n.y)+BOUNCE*(.6-.4*n.y)),i.w),1.)); }
+@fragment fn fTrail(i: VO) -> FOut { let sh=terrainSun(i.w.xz)*shadow1(i.w,.3); return FOut(vec4f(SNOW*(SUNC*.16*sh+SKYC*.72)*(.86+.3*i.c.r*i.c.r),i.c.a*(1.-smoothstep(.75,1.,abs(i.c.r)))*(1.-smoothstep(90.,320.,distance(i.w,F.eye.xyz))))); }
 struct SO { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) a: f32, @location(2) l: vec3f }
 @vertex fn vPuff(@builtin(vertex_index) v: u32,@location(0) p: vec4f,@location(1) a: f32) -> SO { let q=vec2f(f32(v&1u),f32(v>>1u))*2.-1.; let w=p.xyz+normalize(F.right.xyz)*q.x*p.w+normalize(F.up.xyz)*q.y*p.w; let sh=terrainSun(p.xz)*shadow1(p.xyz,.3); return SO(F.vp*vec4f(w,1.),q,a,SNOW*(SUNC*.45*sh+SKYC*1.1)); }
 @fragment fn fPuff(i: SO) -> FOut { let r=1.-dot(i.q,i.q); if(r<=0.){discard;} return FOut(vec4f(i.l,r*r*i.a)); }

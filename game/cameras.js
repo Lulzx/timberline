@@ -11,7 +11,7 @@ export function cinematic(t, course, world) {
   if (w >= 1) return pose(eye, tgt, q(6), q(7)); const o = opening(t, world); return pose(V.lerp(o.eye, eye, w), V.lerp(o.tgt, tgt, w), lerp(o.fov, q(6), w), q(7) * w);
 }
 /** Establishing shot over the spur, in world space: [t, x, z, height above valley floor, look x, look z, look height, fov]. */
-const OPEN = [[0, 45, 1370, 500, 165, 0, 170, 60], [3, 140, 1220, 450, 100, 0, 140, 60], [6, 380, 1010, 350, 60, 150, 100, 60], [8.5, 640, 800, 150, 300, 380, 40, 62]];
+const OPEN = [[0, 95, 1250, 462, 150, 0, 120, 60], [3, 165, 1130, 432, 110, 0, 110, 60], [6, 380, 990, 345, 60, 150, 95, 60], [8.5, 640, 800, 150, 300, 380, 40, 62]];
 function opening(t, world) { let i = 0; while (i < OPEN.length - 2 && OPEN[i + 1][0] <= t) i++; const k = j => OPEN[clamp(j, 0, OPEN.length - 1)], [a, b, c, d] = [k(i - 1), k(i), k(i + 1), k(i + 2)], u = clamp((t - b[0]) / (c[0] - b[0]), 0, 1), h = c[0] - b[0];
   const q = n => { const m0 = i ? (c[n] - a[n]) / (c[0] - a[0]) * h : c[n] - b[n], m1 = d === c ? c[n] - b[n] : (d[n] - b[n]) / (d[0] - b[0]) * h, u2 = u * u, u3 = u2 * u; return (2 * u3 - 3 * u2 + 1) * b[n] + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * c[n] + (u3 - u2) * m1; };
   const floor = world.height(-300, 260), x = q(1), z = q(2); return { eye: [x, Math.max(floor + q(3), world.height(x, z) + 24), z], tgt: [q(4), floor + q(6), q(5)], fov: q(7) }; }

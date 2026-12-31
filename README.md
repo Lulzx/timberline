@@ -10,19 +10,33 @@ A WebGPU engine and snowboarding demo with zero runtime dependencies.
 
 | 🏂 On the run | 🌲 Over the forest | ❄️ Up close |
 |---|---|---|
-| ![Snowboarder on a tree-lined run](docs/ride.jpg) | ![Low flight over the treetops](docs/forest.jpg) | ![Snow-laden conifers up close](docs/closeup.jpg) |
+| ![Snowboarder taking off from a kicker](docs/ride.jpg) | ![Low flight over the treetops and village](docs/forest.jpg) | ![Snow-laden conifers up close](docs/closeup.jpg) |
+
+## 🎿 The course
+
+| 🏘️ The village | 🚩 The jump line |
+|---|---|
+| ![Cabins with lit windows beside the run](docs/village.jpg) | ![Kickers with flags above the village](docs/kicker.jpg) |
+
+- 🛫 Ten kickers, a halfpipe, a mogul field and two sets of rollers
+- 🪵 Seven log rails you can grind: land on one, then jump off
+- 🏘️ A village with lit windows, and a chairlift up its own cut line
+- 🚩 Slalom gates, safety nets on the tight bends, old ski tracks and boulders
+- 🌲 A side trail through the trees, and ledge roads across the big slope
 
 ## ⚡ Performance
 
-Measured on the live site over the full 30-second flight, on an Apple M4 Pro in Chrome at 1920×1080:
+Measured over the full 30-second flight on an Apple M4 Pro in Chrome at 1920×1080:
 
 | | |
 |---|---|
-| 🌲 Trees in the world | 5.13 million, across 10 × 10 km |
-| 👀 Trees drawn per frame | 371k typical, about 1.05M in the widest views |
-| ⏱️ GPU time per frame | 8.5 ms median, 10.7 ms at the 95th percentile |
-| 🎯 Frames over the 11 ms budget | 3.1% |
+| 🌲 Trees in the world | 5.15 million, across 10 × 10 km |
+| 👀 Trees drawn per frame | 504k typical, about 1.36M in the widest views |
+| ⏱️ GPU time per frame | 8.7 ms median, 10.6 ms at the 95th percentile |
+| 🎯 Frames over the 11 ms budget | 2.3% |
 | 🎞️ Frame rate | 60 fps, slowest frame 16.8 ms |
+
+Results vary with whatever else the GPU is doing. On a busy machine the engine lowers detail, then resolution, to hold 60 fps.
 
 ## 🎮 Controls
 
@@ -55,7 +69,7 @@ URL options:
 
 ## 🔧 How it works
 
-1. 🗺️ **World.** Compute shaders raise the mountains, the run is carved into them, and every tree is planted on the GPU at load.
+1. 🗺️ **World.** Compute shaders raise the mountains, the run and its jumps are carved into them, and every tree is planted on the GPU at load.
 2. ✂️ **Culling.** Each frame tests 25,600 tiles, then trees, then clusters of foliage, against the view and last frame's depth pyramid. Hidden trees are never drawn.
 3. 🔍 **Detail.** A tree is an ordered list of small opaque clumps, and any prefix of that list is a valid coarser tree. The engine draws just enough to keep each clump a few pixels wide, so detail changes smoothly with distance. Far trees become 5-triangle, then 1-triangle silhouettes.
 4. 🖌️ **Drawing.** Seven indirect draw calls cover every tree.
@@ -68,7 +82,7 @@ A controller watches GPU time and adjusts clump size to stay inside the budget. 
 
 ```
 engine/   renderer, culling, tree and world generation, shaders
-game/     course, rider, cameras and UI
+game/     course, features, rider, cameras and UI
 tools/    dev server, benchmark, checks, screenshots
 ```
 
@@ -79,7 +93,7 @@ These drive an installed copy of Google Chrome. Run `npm install` first.
 ```sh
 npm run bench                      # real-time flight with GPU percentiles
 node tools/verify.mjs occlusion    # culling must not change the picture
-node tools/verify.mjs ride         # physics and tree collisions
+node tools/verify.mjs ride         # physics, collisions, kickers and rails
 npm run shots -- shots 2 9 24      # stills at chosen times
 ```
 

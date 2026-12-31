@@ -1,10 +1,10 @@
 import { GPU } from '../engine/gpu.js'; import { World } from '../engine/world.js'; import { Renderer } from '../engine/renderer.js'; import { clamp } from '../engine/math.js';
-import { CONTROL, Course } from './course.js'; import { Rider } from './rider.js'; import { cinematic, CINE, Chase, Fly } from './cameras.js';
+import { CONTROL, Course } from './course.js'; import { sculpt, buildProps, SIDE_TRAILS } from './features.js'; import { Rider } from './rider.js'; import { cinematic, CINE, Chase, Fly } from './cameras.js';
 const $ = id => document.getElementById(id), qs = new URLSearchParams(location.search), num = (k, d) => qs.has(k) ? +qs.get(k) : d, manual = qs.has('manual');
 const RIDE_START = 3900, canvas = $('view'), mobile = matchMedia('(pointer: coarse)').matches;
 async function boot() {
-  const gpu = await GPU.create(canvas), T0 = performance.now(), world = await World.create(gpu, CONTROL, m => $('load').firstElementChild.textContent = m), course = new Course(world.piste); $('load').firstElementChild.textContent = 'Compiling shaders';
-  const R = await Renderer.create(gpu, world, { budget: num('budget', 11), lod: num('lod', 4.2), adaptive: !qs.has('fixed') && !manual });
+  const gpu = await GPU.create(canvas), T0 = performance.now(), world = await World.create(gpu, CONTROL, m => $('load').firstElementChild.textContent = m, { sculpt, sideTrails: SIDE_TRAILS }), course = new Course(world.piste); $('load').firstElementChild.textContent = 'Compiling shaders';
+  const R = await Renderer.create(gpu, world, { statics: buildProps(world, course), budget: num('budget', 11), lod: num('lod', 4.2), adaptive: !qs.has('fixed') && !manual });
   let lines = num('res', mobile ? 720 : 1080), mode = qs.get('mode') ?? 'cine', t = num('t', 0), last = 0, hud = !qs.has('nohud'), paused = false, cut = true, lastCam;
   const rider = new Rider(world, course), chase = new Chase(), fly = new Fly(), keys = new Set(), inp = { x: 0, y: 0, mx: 0, my: 0 }, touch = { x: 0, brake: false, jump: false };
   const size = () => { const a = innerWidth / innerHeight, h = manual ? lines : Math.min(lines, innerHeight * devicePixelRatio), w = Math.round(h * a / 2) * 2; canvas.width = w; canvas.height = Math.round(h / 2) * 2; R.resize(canvas.width, canvas.height); }; addEventListener('resize', size); size(); R.onOverload = () => { if (R.h > 540) { lines = Math.max(540, Math.round(R.h * .87)); size(); } };

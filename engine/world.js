@@ -1,10 +1,11 @@
 import { WORLD, HRES, CELL, TILES, SLOTS } from './config.js';
 import { heightWGSL, surfaceWGSL, placeWGSL } from './shaders/worldgen.js';
-import { clamp, lerp } from './math.js';
+import { clamp, lerp, smooth } from './math.js';
 
 /** Generates the static world: heightfield, carved run, surface maps and every tree. */
 export class World {
-  static async create(gpu, controlPoints, log = () => {}) {
+  /** sculpt(world, piste, track) may edit heights and pisteMask before upload; sideTrails are extra narrow runs: { path: points | world => points, width, stand: grow trees along it even on steep ground }. */
+  static async create(gpu, controlPoints, log = () => {}, { sculpt, sideTrails = [] } = {}) {
     const w = new World(), { device, queue } = gpu; w.gpu = gpu;
     log('Raising mountains');
     const N = HRES, size = N * N * 4, S = GPUBufferUsage;
@@ -18,7 +19,7 @@ export class World {
     }
     await rb.mapAsync(1); w.heights = new Float32Array(rb.getMappedRange().slice(0)); rb.destroy(); hb.destroy();
     log('Grooming the run');
-    w.piste = carve(w, controlPoints);
+    const main = carve(w, controlPoints); w.piste = main.piste; for (const { path, width = 9, stand } of sideTrails) carve(w, typeof path === 'function' ? path(w) : path, { R: 70, tilt: 0, width: () => width, soft: 14, stand }); sculpt?.(w, w.piste, main.track);
     // rg32float: height, piste weight (negative: closeness to the run, thins the forest)
     const T = GPUTextureUsage; w.heightTex = gpu.texture(N, N, 'rg32float', T.TEXTURE_BINDING | T.COPY_DST, { label: 'height' });
     const rows = 512, tmp = new Float32Array(N * rows * 2);
@@ -56,28 +57,28 @@ export class World {
 }
 
 /** Fits a descending profile along a spline and blends it into the heightfield with banked edges. */
-function carve(w, cps) {
+function carve(w, cps, { R = 330, tilt = .018, soft = 60, stand = false, width = i => 16 + 24 * Math.exp(-(((i * 4 - 5350) / 760) ** 4)) + 5 * Math.sin(i * 4 / 310) + 3 * Math.sin(i * 4 / 127 + 2) } = {}) {
   const pts = [], n = cps.length, at = i => cps[clamp(i, 0, n - 1)];
   for (let i = 0; i < n - 1; i++) for (let k = 0; k < 64; k++) { const t = k / 64, [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)]; pts.push([0, 1].map(q => .5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t))); }
   // Resample to even 4 m steps
   const P = [pts[0]]; let acc = 0; for (let i = 1; i < pts.length; i++) { let a = pts[i - 1], b = pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), t = 4 - acc; while (t <= l) { P.push([lerp(a[0], b[0], t / l), lerp(a[1], b[1], t / l)]); t += 4; } acc = l - (t - 4); }
   const M = P.length; let y = P.map(p => w.height(p[0], p[1]));
   const blur = (a, r) => { const o = new Array(M); for (let i = 0; i < M; i++) { let s = 0, c = 0; for (let k = -r; k <= r; k += 2) { const j = clamp(i + k, 0, M - 1), q = 1 - Math.abs(k) / (r + 1); s += a[j] * q; c += q; } o[i] = s / c; } return o; };
-  y = blur(y, 60);
+  y = blur(y, soft);
   // Monotone fit centred between the running minimum and maximum: descends without trenching
-  const lo = [...y], hi = [...y]; for (let i = 1; i < M; i++) lo[i] = Math.min(lo[i], lo[i - 1]); for (let i = M - 2; i >= 0; i--) hi[i] = Math.max(hi[i], hi[i + 1]); y = blur(lo.map((v, i) => (v + hi[i]) / 2 + (M / 2 - i) * 4 * .018), 50);
-  y = y.map((v, i) => v + Math.sin(i * 4 / 95) * 1.6 + Math.sin(i * 4 / 41) * .5);
-  const dist = new Float32Array(HRES * HRES).fill(1e9), near = new Float32Array(HRES * HRES), side = new Float32Array(HRES * HRES), R = 330, r = Math.ceil(R / CELL), half = new Float32Array(M);
-  for (let i = 0; i < M; i++) half[i] = 16 + 24 * Math.exp(-(((i * 4 - 5350) / 760) ** 4)) + 5 * Math.sin(i * 4 / 310) + 3 * Math.sin(i * 4 / 127 + 2);
+  const lo = [...y], hi = [...y]; for (let i = 1; i < M; i++) lo[i] = Math.min(lo[i], lo[i - 1]); for (let i = M - 2; i >= 0; i--) hi[i] = Math.max(hi[i], hi[i + 1]); y = blur(lo.map((v, i) => (v + hi[i]) / 2 + (M / 2 - i) * 4 * tilt), Math.min(50, soft));
+  if (tilt) y = y.map((v, i) => v + Math.sin(i * 4 / 95) * 1.6 + Math.sin(i * 4 / 41) * .5);
+  const dist = new Float32Array(HRES * HRES).fill(1e9), near = new Float32Array(HRES * HRES), side = new Float32Array(HRES * HRES), r = Math.ceil(R / CELL), half = new Float32Array(M);
+  for (let i = 0; i < M; i++) half[i] = width(i);
   const tan = P.map((_, i) => { const a = P[Math.max(0, i - 3)], b = P[Math.min(M - 1, i + 3)], l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; });
   const curv = blur(P.map((_, i) => { const a = tan[Math.max(0, i - 8)], b = tan[Math.min(M - 1, i + 8)]; return (a[0] * b[1] - a[1] * b[0]); }), 12);
   for (let i = 0; i < M; i += 2) { const cx = Math.round((P[i][0] + WORLD / 2) / CELL), cz = Math.round((P[i][1] + WORLD / 2) / CELL);
     for (let z = Math.max(0, cz - r); z <= Math.min(HRES - 1, cz + r); z++) for (let x = Math.max(0, cx - r); x <= Math.min(HRES - 1, cx + r); x++) {
       const dx = x * CELL - WORLD / 2 - P[i][0], dz = z * CELL - WORLD / 2 - P[i][1], d = Math.hypot(dx, dz), k = z * HRES + x; if (d < dist[k]) { dist[k] = d; const al = dx * tan[i][0] + dz * tan[i][1]; near[k] = clamp(i + al / 4, 0, M - 1); side[k] = tan[i][0] * dz - tan[i][1] * dx; } } }
-  w.pisteMask = new Float32Array(HRES * HRES);
+  const prior = w.pisteMask; w.pisteMask = prior ?? new Float32Array(HRES * HRES);
   for (let k = 0; k < dist.length; k++) { const d = dist[k]; if (d >= R) continue; const glade = d > 40 ? -(1 - d / R) : 0; const f = near[k], i = f | 0, j = Math.min(M - 1, i + 1), q = f - i, hw = lerp(half[i], half[j], q), py = lerp(y[i], y[j], q), cv = lerp(curv[i], curv[j], q);
     const s = clamp(side[k], -hw * 1.4, hw * 1.4), bank = -s * clamp(cv * .55, -.22, .22), dish = Math.pow(Math.max(0, d / hw - .55), 2) * 2.2;
     const t = clamp((d - hw) / (R - hw), 0, 1), b = Math.pow(1 - t * t * (3 - 2 * t), 1.25);
-    w.heights[k] = lerp(w.heights[k], py + bank + Math.min(dish, 6), b); w.pisteMask[k] = d - hw < 5 ? 1 - clamp((d - hw + 4) / 9, 0, 1) : glade; }
-  return { points: P.map((p, i) => [p[0], y[i], p[1]]), tan, half, step: 4, length: (M - 1) * 4 };
+    const own = prior ? 1 - Math.max(0, prior[k]) : 1; w.heights[k] = lerp(w.heights[k], py + bank + Math.min(dish, 6), b * own); const was = prior ? prior[k] : 0; w.pisteMask[k] = d - hw < 5 ? 1 - clamp((d - hw + 4) / 9, 0, 1) : glade; if (prior) w.pisteMask[k] = was > 0 ? Math.max(was, w.pisteMask[k]) : w.pisteMask[k] > 0 ? w.pisteMask[k] : Math.min(was, w.pisteMask[k]); if (stand && was <= 0 && d > hw + 3) w.pisteMask[k] = -2 - (1 - smooth(hw + 18, 62, d)); }
+  return { piste: { points: P.map((p, i) => [p[0], y[i], p[1]]), tan, half, step: 4, length: (M - 1) * 4 }, track: { dist, near, side } };
 }

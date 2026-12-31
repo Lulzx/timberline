@@ -1,4 +1,5 @@
 import { V, clamp, lerp, rng } from '../engine/math.js';
+import { KICKERS, riderLine } from './features.js';
 import { TILE, TILES, SLOTS, WORLD } from '../engine/config.js';
 const RED = [1.5, .02, .11, 1], BLACK = [.018, .018, .024, 1], SKIN = [.42, .24, .17, 1], BOARD = [.05, .16, .22, 1], GOG = [.9, .45, .1, 1];
 
@@ -20,12 +21,16 @@ export class Rider {
       if (this.wasJump && !input.jump) { this.vel[1] += 6.2; this.pos[1] += .08; } this.wasJump = input.jump; this.air = 0;
     } else { this.air += dt; this.slip = 0; }
     this.pos = V.add(this.pos, V.mul(this.vel, dt)); const h2 = w.height(this.pos[0], this.pos[2]); if (this.pos[1] < h2) { if (this.air > .35) this.burst(14); this.pos[1] = h2; }
-    this.n = V.norm(V.lerp(this.n, n, Math.min(1, dt * 10))); this.collide(); this.effects(dt, sp, this.air < .05);
+    this.grind = false; for (const q of this.w.rails ?? []) { const ab = V.sub(q.b, q.a), L = V.dot(ab, ab), t = V.dot(V.sub(this.pos, q.a), ab) / L; if (t < 0 || t > 1) continue; const p = V.lerp(q.a, q.b, t), dy = this.pos[1] - p[1]; if (Math.hypot(this.pos[0] - p[0], this.pos[2] - p[2]) < .75 && dy < .35 && dy > -.7 && this.vel[1] < 1.5 && this.pos[1] > h2 + .3) { const d = V.norm(ab), v = V.dot(this.vel, d); if (Math.abs(v) < 4) break; this.pos = p; this.vel = V.mul(d, v); this.grind = true; this.air = 0; if (input.jump) this.wasJump = true; else if (this.wasJump) { this.wasJump = false; this.vel[1] += 5; this.pos[1] += .4; } } }
+    this.n = V.norm(V.lerp(this.n, n, Math.min(1, dt * 10))); this.collide(); this.effects(dt, sp, this.air < .05 && !this.grind);
   }
   /** Scripted step used by the cinematic. */
   follow(s, dt) {
-    const a = this.c.at(s), k = 7 * Math.sin(s / 34) + 4 * Math.sin(s / 77 + 1), kd = 7 / 34 * Math.cos(s / 34) + 4 / 77 * Math.cos(s / 77 + 1), p = V.add(a.p, V.mul(a.side, k)); this.pos = [p[0], this.w.height(p[0], p[2]), p[2]];
-    const d = V.norm(V.add(a.d, V.mul(a.side, kd))); this.yaw = Math.atan2(d[2], d[0]); this.vel = V.mul(d, 32); this.lean = -Math.sin(s / 34) * .6; this.crouch = .5; this.slip = 3; this.n = this.w.normal(p[0], p[2]); this.air = 0; if (dt) this.effects(dt, 32, true);
+    const a = this.c.at(s), k = riderLine(s), kd = 7 / 34 * Math.cos(s / 34) + 4 / 77 * Math.cos(s / 77 + 1), p = V.add(a.p, V.mul(a.side, k)); this.pos = [p[0], this.w.height(p[0], p[2]), p[2]];
+    const d = V.norm(V.add(a.d, V.mul(a.side, kd))); this.yaw = Math.atan2(d[2], d[0]); this.vel = V.mul(d, 32); this.lean = -Math.sin(s / 34) * .6; this.crouch = .5; this.slip = 3; this.n = this.w.normal(p[0], p[2]); this.air = 0;
+    // Ballistic arc off any kicker on his line
+    for (const q of KICKERS) { const u = s - q.s + 1.5; if (u > 0 && u < 60 && Math.abs(riderLine(q.s) - q.v) < q.w) { const b = this.c.at(q.s - 1.5), l = V.add(b.p, V.mul(b.side, q.v)), y = this.w.height(l[0], l[2]) + u * .16 - 4.9 * (u / 33) ** 2; if (y > this.pos[1] + .05) { this.air = u / 33; this.pos[1] = y; this.crouch = .95; this.lean *= .4; this.n = [0, 1, 0]; } } }
+    if (dt) this.effects(dt, 32, !this.air);
   }
   /** Tree data lives on the GPU; fetch just the 3x3 tiles around the rider. */
   collide() {
