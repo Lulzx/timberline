@@ -164,8 +164,11 @@ export class Renderer {
     this.gpuMs = this.gpuMs ? this.gpuMs + (ms - this.gpuMs) * .08 : ms; this.lastMs = ms; this.onGpu?.(ms); if (!this.opts.adaptive || this.frame < 90) return; // load-time contention is not a signal
     const h = this.recent ??= []; h.push(ms); if (h.length > 30) h.shift(); const peak = [...h].sort((a, b) => a - b)[h.length * .85 | 0];
     const e = peak / (this.opts.budget * .93); this.lod = clamp(this.lod * (e > 1 ? 1 + Math.min(e - 1, .5) * .06 : e < .9 ? 1 - (.9 - e) * .08 : 1), 3, 6.5);
-    // Already at the coarsest acceptable detail and still over: give up pixels instead
-    this.hot = this.lod >= 6.5 && e > 1.05 ? (this.hot ?? 0) + 1 : 0; if (this.hot > 90) { this.hot = 0; h.length = 0; this.onOverload?.(); }
+    // Coarsest acceptable detail and still about to miss 60 fps: give up pixels. Merely being over budget is not enough,
+    // because a lightly loaded GPU lowers its clock and its times barely fall with resolution.
+    this.hot = this.lod >= 6.5 && peak > Math.max(15.5, this.opts.budget * 1.05) ? (this.hot ?? 0) + 1 : 0; if (this.hot > 90) { this.hot = 0; h.length = 0; if ((this.calm ?? 1e9) < 400) this.patience = Math.min((this.patience ?? 300) * 2, 4800); this.calm = 0; this.onOverload?.(); }
+    // Comfortable for a while: ask for resolution back, waiting longer each time a raise did not hold
+    else if ((this.calm = (this.calm ?? 0) + 1) > (this.patience ?? 300) && peak < Math.max(14, this.opts.budget)) { this.calm = 0; h.length = 0; this.onHeadroom?.(); }
   }
 }
 const dynBuf = (g, n) => g.buffer(n, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);

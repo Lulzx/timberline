@@ -36,7 +36,7 @@ Measured over the full 30-second flight on an Apple M4 Pro in Chrome at 1920×10
 | 🎯 Frames over the 11 ms budget | 2.3% |
 | 🎞️ Frame rate | 60 fps, slowest frame 16.8 ms |
 
-Results vary with whatever else the GPU is doing. On a busy machine the engine lowers detail, then resolution, to hold 60 fps.
+Results vary with power and load. In the worst runs on a busy laptop, 10–15% of frames went over budget. Below 20% battery, browser frames dropped to 30 fps, which matches Chrome's Energy Saver.
 
 ## 🎮 Controls
 
@@ -76,7 +76,7 @@ URL options:
 5. 🌅 **Shadows.** Three cached levels follow the camera and refresh a slice at a time. A fourth map covers the whole world and is baked once.
 6. 📷 **Finish.** Temporal anti-aliasing, motion blur, bloom and a colour grade.
 
-A controller watches GPU time and adjusts clump size to stay inside the budget. If a slower GPU still can't keep up, it lowers the resolution.
+A controller watches GPU time and adjusts clump size to stay inside the budget. If the GPU is still about to miss 60 fps, it lowers the resolution, and raises it again once there is room.
 
 ## 📁 Layout
 
@@ -94,6 +94,7 @@ These drive an installed copy of Google Chrome. Run `npm install` first.
 npm run bench                      # real-time flight with GPU percentiles
 node tools/verify.mjs occlusion    # culling must not change the picture
 node tools/verify.mjs ride         # physics, collisions, kickers and rails
+node tools/recover.mjs             # resolution climbs back after an overload
 npm run shots -- shots 2 9 24      # stills at chosen times
 ```
 
